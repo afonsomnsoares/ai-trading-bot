@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070c14" />
+    <title>AI Trading Bot</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      window.__DESK__ = null;
+      if (!/[?&]sample=1(?:&|$)/.test(location.search)) {
+        try {
+          var xhr = new XMLHttpRequest();
+          xhr.open('GET', '/api/desk', false);
+          xhr.send();
+          if (xhr.status === 200) window.__DESK__ = JSON.parse(xhr.responseText);
+        } catch (error) {
+          window.__DESK__ = null;
+        }
+      }
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

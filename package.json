@@ -1,0 +1,38 @@
+{
+  "name": "ai-trading-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Safety-first multi-agent paper trader for Solana meme coins. Live mode is opt-in and prepare-only by default.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "paper": "tsx src/index.ts --config config/paper.example.json",
+    "paper:once": "tsx src/index.ts --config config/paper.example.json --once",
+    "paper:ai": "tsx src/index.ts --config config/paper.ai.example.json",
+    "paper:rpc": "tsx src/index.ts --config config/paper.private-rpc.example.json",
+    "fixture:once": "tsx src/index.ts --config config/fixture.json --once",
+    "live": "tsx src/index.ts --config config/live.example.json",
+    "kill": "tsx src/cli.ts kill",
+    "pause": "tsx src/cli.ts pause",
+    "resume": "tsx src/cli.ts resume",
+    "reset-kill": "tsx src/cli.ts reset-kill",
+    "status": "tsx src/statusServer.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.98.4",
+    "bs58": "^6.0.0",
+    "dotenv": "^16.6.1",
+    "pino": "^9.14.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.1",
+    "pino-pretty": "^13.1.2",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,363 @@
+import { randomUUID } from 'node:crypto';
+import { withAiAdjustment } from './ai/score.js';
+import { analyze } from './agents/analyst.js';
+import { applyFilters } from './agents/filter.js';
+import { record } from './agents/logger.js';
+import type { NarrationBrief } from './agents/narrator.js';
+import { decideEntry, decideExits } from './agents/risk.js';
+import { scout } from './agents/scout.js';
+import type { AppConfig } from './config.js';
+import type { ControlPlane } from './control.js';
+import type { ExecContext, Executor } from './execution/executor.js';
+import type { Journal } from './journal.js';
+import { log } from './log.js';
+import { dailyPnlSol, markEquitySol, rollDay, savePortfolio } from './portfolio.js';
+import type { Enricher, MemoryHolderBook } from './sources/enrich.js';
+import { saveHolderBook } from './sources/enrich.js';
+import type { MarketSource } from './sources/index.js';
+import type { AnalystView, ExecutionResult, PortfolioState, RiskDecision, TickSummary, TokenCandidate } from './types.js';
+import { errorMessage, round } from './util.js';
+
+export interface Runtime {
+  config: AppConfig;
+  control: ControlPlane;
+  journal: Journal;
+  portfolio: PortfolioState;
+  sources: MarketSource[];
+  enricher: Enricher;
+  executor: Executor;
+  holders: MemoryHolderBook;
+  now: () => number;
+  solPrice: () => Promise<{ usd: number; stale: boolean }>;
+  mark: (mint: string) => Promise<number | undefined>;
+  /** Keep a price the sources just published, so an open position can be marked without another HTTP call. */
+  rememberPrice: (mint: string, priceUsd: number | undefined) => void;
+  narrate: (brief: NarrationBrief) => Promise<string | null>;
+  /** Optional. A null result leaves the quantitative score unchanged. Cannot unkill a mint. */
+  adjustScore?: (view: AnalystView) => Promise<{ adjustment: number; reason: string } | null>;
+  /** Settles live signatures that were broadcast and not yet written into the book. */
+  reconcile?: () => Promise<ExecutionResult[]>;
+  spendableSol: () => Promise<number | undefined>;
+  /** Live mode journals an intent before execution so a crash is visible on the next start. */
+  modeLiveIntent: boolean;
+}
+
+export async function runTick(rt: Runtime): Promise<TickSummary> {
+  const runId = randomUUID();
+  const now = rt.now();
+  const notes: string[] = [];
+  const summary = emptySummary(runId);
+
+  if (rt.reconcile) {
+    for (const result of await rt.reconcile()) {
+      await record(rt.journal, runId, now, 'execution', result);
+      countResult(summary, result.status);
+    }
+  }
+
+  if (rt.control.isKilled()) {
+    summary.stopped = true;
+    summary.notes.push('kill switch is set; no exits and no entries were sent');
+    return summary;
+  }
+
+  const sol = await rt.solPrice();
+  if (sol.stale) notes.push('SOL price is the configured fallback; new entries are blocked');
+
+  const discovered = await scout(rt.sources, rt.config.maxCandidatesPerTick, runId);
+  summary.discovered = discovered.discovered.length;
+  summary.sourceErrors = discovered.errors.length;
+  summary.sourceErrorDetails = discovered.errors.map((error) => `${error.source}: ${error.message}`);
+  for (const candidate of discovered.discovered) rt.rememberPrice(candidate.mint, candidate.priceUsd);
+  await record(rt.journal, runId, now, 'scout', {
+    count: discovered.discovered.length,
+    mints: discovered.discovered.map((candidate) => candidate.mint),
+    errors: discovered.errors,
+  });
+  if (rt.control.isKilled()) {
+    summary.stopped = true;
+    summary.notes = [...notes, 'kill switch is set; no exits and no entries were sent'];
+    return summary;
+  }
+
+  const marks = new Map<string, number>();
+  for (const position of rt.portfolio.positions) {
+    const price = await rt.mark(position.mint);
+    if (price === undefined) {
+      position.priceMisses += 1;
+      notes.push(`no price for ${position.symbol}; misses=${position.priceMisses}`);
+      if (position.priceMisses >= 3 && !rt.control.isPaused()) {
+        rt.control.pause('a position could not be priced three times');
+        notes.push('entries paused because a position could not be priced');
+      }
+      continue;
+    }
+    position.priceMisses = 0;
+    marks.set(position.mint, price);
+    if (price > position.highWaterPriceUsd) position.highWaterPriceUsd = price;
+  }
+
+  const equity = markEquitySol(rt.portfolio, marks, sol.usd);
+  if (equity === undefined) notes.push('equity unknown because a position has no mark; new entries blocked');
+  else rollDay(rt.portfolio, equity, now);
+  if (equity !== undefined && dailyPnlSol(rt.portfolio, equity) <= -rt.config.risk.dailyLossLimitSol) {
+    notes.push('daily loss limit is breached; new entries stay blocked');
+    if (rt.config.risk.pauseEntriesOnDailyLoss && !rt.control.isPaused()) {
+      rt.control.pause('daily loss limit');
+    }
+  }
+
+  if (!rt.control.exitsBlocked()) {
+    const exits = decideExits({
+      portfolio: rt.portfolio,
+      marks,
+      solPriceUsd: sol.usd,
+      config: rt.config,
+      now,
+    });
+    for (const decision of exits) {
+      if (rt.control.exitsBlocked()) break;
+      summary.exitsApproved += 1;
+      const result = await finishDecision(rt, runId, now, decision, {
+        now,
+        solPriceUsd: sol.usd,
+        liquidityUsd: undefined,
+        control: rt.control,
+        purpose: 'exit',
+      });
+      countResult(summary, result);
+    }
+  } else if (rt.portfolio.positions.length > 0) {
+    notes.push('exits are blocked; open positions were not closed by this process');
+  }
+
+  if (rt.control.shouldStopLoop()) {
+    summary.stopped = true;
+    summary.notes = notes;
+    await rememberMarks(rt, runId, now, marks, sol.usd);
+    await persist(rt);
+    return summary;
+  }
+
+  let entriesBlocked = rt.control.entriesBlocked() || sol.stale || equity === undefined;
+  let blockReason = rt.control.entriesBlocked()
+    ? (rt.control.killReason() ?? 'entries paused')
+    : sol.stale
+      ? 'SOL price is stale'
+      : 'equity unknown';
+  let spendable: number | undefined;
+  if (!entriesBlocked && rt.modeLiveIntent) {
+    spendable = await rt.spendableSol();
+    if (spendable === undefined) {
+      entriesBlocked = true;
+      blockReason = 'wallet balance unavailable; new entries blocked';
+    }
+  }
+
+  for (const candidate of discovered.discovered) {
+    if (rt.control.shouldStopLoop()) {
+      summary.stopped = true;
+      break;
+    }
+    try {
+      const outcome = await processCandidate(rt, runId, candidate, {
+        equitySol: equity,
+        solPriceUsd: sol.usd,
+        spendableSol: spendable,
+        entriesBlocked,
+        blockReason,
+      });
+      if (outcome === 'killed') summary.killed += 1;
+      if (outcome !== 'killed') summary.scored += 1;
+      if (outcome === 'filled' || outcome === 'prepared' || outcome === 'confirming') summary.entriesApproved += 1;
+      if (outcome === 'filled') summary.filled += 1;
+      if (outcome === 'prepared') summary.prepared += 1;
+      if (outcome === 'confirming') summary.confirming += 1;
+      if (outcome === 'rejected') summary.rejected += 1;
+    } catch (error) {
+      notes.push(`${candidate.symbol}: ${errorMessage(error)}`);
+      if (rt.control.isKilled()) {
+        summary.stopped = true;
+        break;
+      }
+    }
+  }
+
+  summary.paused = rt.control.isPaused();
+  summary.notes = notes;
+  await rememberMarks(rt, runId, now, marks, sol.usd);
+  await persist(rt);
+  log.info(summary, 'tick complete');
+  return summary;
+}
+
+interface CandidateContext {
+  equitySol: number | undefined;
+  solPriceUsd: number;
+  spendableSol: number | undefined;
+  entriesBlocked: boolean;
+  blockReason: string | undefined;
+}
+
+export async function processCandidate(
+  rt: Runtime,
+  runId: string,
+  candidate: TokenCandidate,
+  ctx: CandidateContext,
+): Promise<'killed' | 'scored' | 'filled' | 'prepared' | 'rejected' | 'failed' | 'confirming'> {
+  const now = rt.now();
+  const previous = rt.holders.get(candidate.mint);
+  const snap = await rt.enricher.enrich(candidate, now);
+  const verdict = applyFilters(candidate, snap, rt.config.filters);
+  await record(rt.journal, runId, now, 'filter', verdict);
+  if (verdict.decision === 'kill') {
+    const comment = await rt.narrate({
+      mint: candidate.mint,
+      symbol: candidate.symbol,
+      killReasons: verdict.failures.map((failure) => `${failure.rule}: ${failure.reason}`),
+      filterNotes: verdict.observations,
+    });
+    if (comment) await record(rt.journal, runId, now, 'narration', { mint: candidate.mint, comment });
+    return 'killed';
+  }
+
+  let view = analyze(
+    candidate,
+    snap,
+    previous,
+    rt.config.analyst,
+    rt.config.risk.smartMoneyWallets,
+    now,
+    rt.config.filters.socialSignals,
+  );
+  if (rt.adjustScore) {
+    try {
+      const adjustment = await rt.adjustScore(view);
+      if (adjustment) {
+        view = withAiAdjustment(view, adjustment.adjustment, rt.config.ai.maxAdjustment, adjustment.reason);
+      }
+    } catch {
+      // The quantitative score stands. A model failure is not a kill and not an approval.
+    }
+  }
+  await record(rt.journal, runId, now, 'analyst', view);
+  const decision = decideEntry({
+    view,
+    snap,
+    portfolio: rt.portfolio,
+    equitySol: ctx.equitySol,
+    solPriceUsd: ctx.solPriceUsd,
+    spendableSol: ctx.spendableSol,
+    config: rt.config,
+    now,
+    entriesBlocked: ctx.entriesBlocked,
+    blockReason: ctx.blockReason,
+  });
+  const status = await finishDecision(
+    rt,
+    runId,
+    now,
+    decision,
+    {
+      now,
+      solPriceUsd: ctx.solPriceUsd,
+      liquidityUsd: snap.liquidityUsd,
+      control: rt.control,
+      purpose: 'entry',
+    },
+    {
+      factors: view.factors,
+      filterNotes: verdict.observations,
+      aiAdjustment: view.aiAdjustment,
+      aiReason: view.aiReason,
+    },
+  );
+  return status;
+}
+
+async function finishDecision(
+  rt: Runtime,
+  runId: string,
+  now: number,
+  decision: RiskDecision,
+  exec: ExecContext,
+  narrative: NarrationBrief = {},
+): Promise<'filled' | 'prepared' | 'rejected' | 'failed' | 'scored' | 'confirming'> {
+  await record(rt.journal, runId, now, 'risk', decision);
+  const brief: NarrationBrief = { ...narrative, decision };
+  if (!decision.approved) {
+    const comment = await rt.narrate(brief);
+    if (comment) await record(rt.journal, runId, now, 'narration', { decisionId: decision.decisionId, comment });
+    return 'rejected';
+  }
+  if (rt.modeLiveIntent) {
+    await record(rt.journal, runId, now, 'live-intent', {
+      decisionId: decision.decisionId,
+      mint: decision.mint,
+      side: decision.order.side,
+    });
+  }
+  const result = await rt.executor.execute(decision, exec);
+  await record(rt.journal, runId, now, 'execution', result);
+  if (exec.purpose === 'entry') {
+    const comment = await rt.narrate(brief);
+    if (comment) await record(rt.journal, runId, now, 'narration', { decisionId: decision.decisionId, comment });
+  }
+  return result.status;
+}
+
+async function rememberMarks(
+  rt: Runtime,
+  runId: string,
+  now: number,
+  marks: Map<string, number>,
+  solPriceUsd: number,
+): Promise<void> {
+  for (const position of rt.portfolio.positions) {
+    let price = marks.get(position.mint);
+    if (price === undefined) {
+      price = await rt.mark(position.mint);
+      if (price !== undefined) marks.set(position.mint, price);
+    }
+    if (price !== undefined && price > 0) position.lastMarkPriceUsd = price;
+  }
+  if (solPriceUsd > 0) rt.portfolio.lastSolPriceUsd = solPriceUsd;
+  const equity = markEquitySol(rt.portfolio, marks, solPriceUsd);
+  if (equity === undefined) return;
+  await record(rt.journal, runId, now, 'equity', { equitySol: round(equity, 6), basis: 'mark' });
+}
+
+async function persist(rt: Runtime): Promise<void> {
+  await savePortfolio(rt.config.paths.portfolio, rt.portfolio);
+  await saveHolderBook(rt.config.paths.holderHistory, rt.holders);
+}
+
+function countResult(
+  summary: TickSummary,
+  status: 'filled' | 'prepared' | 'rejected' | 'failed' | 'scored' | 'confirming',
+): void {
+  if (status === 'filled') summary.filled += 1;
+  if (status === 'prepared') summary.prepared += 1;
+  if (status === 'confirming') summary.confirming += 1;
+  if (status === 'rejected' || status === 'failed') summary.rejected += 1;
+}
+
+function emptySummary(runId: string): TickSummary {
+  return {
+    runId,
+    stopped: false,
+    paused: false,
+    discovered: 0,
+    sourceErrors: 0,
+    killed: 0,
+    scored: 0,
+    entriesApproved: 0,
+    exitsApproved: 0,
+    filled: 0,
+    prepared: 0,
+    confirming: 0,
+    rejected: 0,
+    sourceErrorDetails: [],
+    notes: [],
+  };
+}

@@ -1,0 +1,87 @@
+{
+  "mode": "paper",
+  "loopIntervalMs": 30000,
+  "maxCandidatesPerTick": 5,
+  "approvalTtlMs": 20000,
+  "paths": {
+    "journal": "data/fixture-journal.jsonl",
+    "portfolio": "data/fixture-portfolio.json",
+    "controlDir": "runtime",
+    "outbox": "runtime/outbox",
+    "holderHistory": "data/fixture-holder-history.json"
+  },
+  "network": {
+    "timeoutMs": 8000,
+    "minIntervalMs": 400,
+    "solanaRpcUrl": "https://api.mainnet-beta.solana.com",
+    "solPriceFallbackUsd": 150
+  },
+  "sources": {
+    "dexscreener": false,
+    "pumpfun": false,
+    "raydium": false,
+    "geckoterminal": false,
+    "fixture": true
+  },
+  "endpoints": {
+    "dexscreener": "https://api.dexscreener.com",
+    "pumpfun": "https://frontend-api-v3.pump.fun/coins?offset=0&limit=30&sort=created_timestamp&order=DESC&includeNsfw=false",
+    "raydium": "https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=default&sortType=desc&pageSize=20&page=1",
+    "geckoterminal": "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1"
+  },
+  "filters": {
+    "minLiquidityUsd": 15000,
+    "maxTop10HolderPct": 30,
+    "maxBundlePct": 20,
+    "minVolume5mUsd": 2000,
+    "minTokenAgeSec": 180,
+    "maxTokenAgeSec": 172800,
+    "bundleMode": "proxy-largest-holder",
+    "denylist": [],
+    "trustedLockerOwners": []
+  },
+  "analyst": {
+    "minScore": 70,
+    "targets": {
+      "uniqueBuyers5m": 25,
+      "holderGrowthPct": 10,
+      "momentum5mPct": 15
+    },
+    "weights": {
+      "momentum": 0.3,
+      "buySellRatio": 0.2,
+      "uniqueBuyers": 0.2,
+      "holderGrowth": 0.15,
+      "smartMoney": 0.15
+    }
+  },
+  "risk": {
+    "startingEquitySol": 10,
+    "maxPositionSol": 0.25,
+    "maxPortfolioPct": 5,
+    "maxOpenPositions": 3,
+    "minPositionSol": 0.02,
+    "stopLossPct": 15,
+    "trailingStopPct": 12,
+    "dailyLossLimitSol": 0.5,
+    "maxSlippageBps": 100,
+    "pauseEntriesOnDailyLoss": true,
+    "feeReserveSol": 0.02,
+    "smartMoneyWallets": []
+  },
+  "paper": {
+    "feeBps": 30,
+    "priorityFeeSol": 0.0005
+  },
+  "execution": {
+    "signingMode": "prepare-only",
+    "jupiterBaseUrl": "https://lite-api.jup.ag/swap/v1",
+    "publicKey": "",
+    "confirmPhrase": ""
+  },
+  "narrator": {
+    "enabled": false,
+    "model": "grok-4.7",
+    "timeoutMs": 8000
+  }
+}
