@@ -1,7 +1,16 @@
 import { timeAgo } from '../format';
 import type { AgentCard, AgentId, AgentState, DeskControl } from '../types';
 
-const liveLabel: Record<AgentId, string> = {
+const role: Record<AgentId, string> = {
+  scout: 'Finds new coins',
+  filter: 'Hard checks. A fail is a kill',
+  analyst: 'Scores what passed',
+  risk: 'Only stage that can approve',
+  executor: 'Paper fill or live swap',
+  logger: 'Writes the journal',
+};
+
+const working: Record<AgentId, string> = {
   scout: 'Scanning',
   filter: 'Filtering',
   analyst: 'Scoring',
@@ -10,78 +19,60 @@ const liveLabel: Record<AgentId, string> = {
   logger: 'Logging',
 };
 
-const role: Record<AgentId, string> = {
-  scout: 'Discovery',
-  filter: 'Mint checks',
-  analyst: 'Score',
-  risk: 'Sizing',
-  executor: 'Fills',
-  logger: 'Journal',
-};
-
-const tint: Record<AgentId, string> = {
-  scout: 'bg-cyan/15 text-cyan',
-  filter: 'bg-up/15 text-up',
-  analyst: 'bg-[#7c6bff]/15 text-[#b3a6ff]',
-  risk: 'bg-[#f5b942]/15 text-[#f5b942]',
-  executor: 'bg-up/15 text-up',
-  logger: 'bg-white/8 text-muted',
-};
-
 export function Agents({ agents, control, now }: { agents: AgentCard[]; control: DeskControl; now: number }) {
-  const hot = agents.filter((agent) => control !== 'killed' && agent.state === 'working').length;
-
   return (
-    <section id="agents" className="scroll-mt-20 rounded-xl border border-white/8 bg-panel">
-      <header className="flex items-center justify-between px-4 py-3">
-        <h2 className="text-[11px] font-medium tracking-[0.16em] text-faint uppercase">Agent status</h2>
-        <span className="font-mono text-[11px] text-faint">{control === 'killed' ? 'Vetoed' : `${hot} active`}</span>
-      </header>
-      <ul className="border-t border-white/6">
+    <section id="agents" className="mt-8">
+      <h2 className="text-[22px] font-semibold tracking-tight">Agents</h2>
+      <p className="mt-1 max-w-2xl text-sm text-muted">
+        These six run every tick. Risk is the only one that can approve a buy or a stop.
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         {agents.map((agent) => (
-          <AgentRow key={agent.id} agent={agent} control={control} now={now} />
+          <AgentCardView key={agent.id} agent={agent} control={control} now={now} />
         ))}
-      </ul>
+      </div>
     </section>
   );
 }
 
-function AgentRow({ agent, control, now }: { agent: AgentCard; control: DeskControl; now: number }) {
+function AgentCardView({ agent, control, now }: { agent: AgentCard; control: DeskControl; now: number }) {
   const state: AgentState = control === 'killed' ? 'blocked' : agent.state;
   const status = statusOf(agent, state);
   return (
-    <li className="flex items-center gap-3 border-b border-white/6 px-4 py-3 last:border-b-0">
-      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${tint[agent.id]}`}>
-        <AgentGlyph id={agent.id} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium text-ink">{agent.name}</div>
-        <div className="truncate text-[12px] text-faint" title={agent.lastAction}>
-          {role[agent.id]} · {agent.lastAction}
-        </div>
+    <article className="border border-ink px-3 py-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex h-7 w-7 items-center justify-center border border-ink">
+          <AgentGlyph id={agent.id} />
+        </span>
+        <span className={`inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide ${status.className}`}>
+          {state === 'working' ? <span className="agent-live h-1.5 w-1.5 bg-mark" /> : null}
+          {status.label}
+        </span>
       </div>
-      <div className="text-right">
-        <div className={`text-[11px] font-semibold tracking-wide ${status.className}`}>{status.label}</div>
-        <div className="mt-0.5 font-mono text-[10px] text-faint">{timeAgo(agent.lastAt, now)}</div>
-      </div>
-    </li>
+      <h3 className="mt-3 text-base font-semibold">{agent.name}</h3>
+      <p className="mt-1 text-xs leading-snug text-muted">{role[agent.id]}</p>
+      <p className="mt-3 text-sm leading-snug" title={agent.lastAction}>
+        {agent.lastAction}
+      </p>
+      <p className="mt-2 text-xs text-muted">{timeAgo(agent.lastAt, now)}</p>
+    </article>
   );
 }
 
 function statusOf(agent: AgentCard, state: AgentState): { label: string; className: string } {
-  if (state === 'blocked') return { label: 'VETOED', className: 'text-down' };
-  if (state === 'working') return { label: liveLabel[agent.id].toUpperCase(), className: 'text-up' };
+  if (state === 'blocked') return { label: 'Stopped', className: 'text-down' };
+  if (state === 'working') return { label: working[agent.id], className: 'text-up' };
   if (agent.id === 'executor' && /fill|filled|broadcast/i.test(agent.lastAction)) {
-    return { label: 'EXECUTED', className: 'text-up' };
+    return { label: 'Filled', className: 'text-up' };
   }
   if (agent.id === 'filter' && /killed/i.test(agent.lastAction)) {
-    return { label: 'KILLED', className: 'text-down' };
+    return { label: 'Killed', className: 'text-down' };
   }
-  return { label: 'STANDBY', className: 'text-faint' };
+  return { label: 'Standby', className: 'text-muted' };
 }
 
 function AgentGlyph({ id }: { id: AgentId }) {
-  const common = { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true } as const;
+  const common = { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true } as const;
   if (id === 'scout') {
     return (
       <svg {...common}>
