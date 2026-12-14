@@ -32,6 +32,8 @@ export const configSchema = z
       controlDir: z.string().min(1),
       outbox: z.string().min(1),
       holderHistory: z.string().min(1),
+      /** First and latest dev-wallet balances. A missing file starts empty. */
+      devBalances: z.string().min(1).default('data/dev-balances.json'),
     }),
     network: z.object({
       timeoutMs: z.number().int().min(1_000).max(30_000),
@@ -51,6 +53,10 @@ export const configSchema = z
       raydium: z.boolean(),
       geckoterminal: z.boolean(),
       fixture: z.boolean(),
+      /** When true, watched-wallet buys are extra candidates. They still pass the filter. */
+      copyTrade: z.boolean().default(false),
+      /** When true, a PumpPortal websocket buffers new mints and wakes the loop. */
+      pumpStream: z.boolean().default(false),
     }),
     endpoints: z.object({
       dexscreener: z.string().url(),
@@ -60,6 +66,7 @@ export const configSchema = z
       /** Used when the Pump.fun list route is dead, and as a price fallback. */
       jupiterTokens: z.string().url().default('https://lite-api.jup.ag/tokens/v2/recent'),
       jupiterPrice: z.string().url().default('https://lite-api.jup.ag/price/v3'),
+      pumpStream: z.string().url().default('wss://pumpportal.fun/api/data'),
     }),
     filters: z.object({
       minLiquidityUsd: z.number().positive(),
@@ -68,8 +75,41 @@ export const configSchema = z
       minVolume5mUsd: z.number().nonnegative(),
       /** Zero disables the check. When enabled, an unknown unique-buyer count is a kill. */
       minUniqueBuyers: z.number().int().nonnegative().default(0),
-      /** observe records a social note and does not score or kill on it. */
-      socialSignals: z.enum(['off', 'observe']).default('off'),
+      /**
+       * observe records a social note and does not score or kill on it.
+       * score may nudge the analyst by at most 6 points. It cannot kill or approve.
+       */
+      socialSignals: z.enum(['off', 'observe', 'score']).default('off'),
+      /** off skips the round-trip. require kills when the sell quote is missing or a trap. */
+      honeypot: z.enum(['off', 'require']).default('off'),
+      /** Zero disables the check. When enabled, an unknown dev holding is a kill. */
+      maxDevHoldPct: z.number().min(0).max(100).default(0),
+      /** Zero disables the check. When enabled, an unknown Token-2022 transfer fee is a kill. */
+      maxTransferTaxPct: z.number().min(0).max(100).default(0),
+      /** Zero disables the check. When enabled, an unknown first-slot sniper share is a kill. */
+      maxBlock0SniperPct: z.number().min(0).max(100).default(0),
+      /**
+       * deny keeps the LP kill, including bonding-curve coins with no pool yet.
+       * allow skips that LP kill only while the curve is in progress. Mint and freeze still kill.
+       * The profile below can open that same gate without this flag.
+       */
+      curveEntry: z.enum(['deny', 'allow']).default('deny'),
+      /**
+       * conservative keeps the LP kill unless curveEntry is allow.
+       * balanced allows an in-progress curve once progress reaches balancedMinProgressPct.
+       * early allows an in-progress curve, tightens the bundle cap, shrinks size, and requires a honeypot round trip.
+       * Mint and freeze still kill in every profile. A known unlocked LP still kills.
+       */
+      profile: z.enum(['conservative', 'balanced', 'early']).default('conservative'),
+      balancedMinProgressPct: z.number().min(1).max(99).default(70),
+      /** Applied only in that profile, and only when it is tighter than maxBundlePct. */
+      earlyBundleCapPct: z.number().positive().max(100).default(12),
+      balancedBundleCapPct: z.number().positive().max(100).default(16),
+      /**
+       * Zero disables the hard kill. The analyst can still penalize a known drop.
+       * When this is above zero, an unknown dev-sold percent is a kill.
+       */
+      devSoldKillPct: z.number().min(0).max(100).default(0),
       minTokenAgeSec: z.number().nonnegative(),
       maxTokenAgeSec: z.number().positive(),
       /**
@@ -105,6 +145,39 @@ export const configSchema = z
       smartMoneyWallets: z.array(z.string()),
       /** Optional newline-separated addresses, merged with smartMoneyWallets. */
       smartMoneyFile: z.string().default(''),
+      /**
+       * Each step sells sellPct of the original position once price is up gainPct.
+       * Empty keeps a single full exit on the stop or the trail.
+       */
+      takeProfitSteps: z
+        .array(
+          z.object({
+            gainPct: z.number().positive().max(10_000),
+            sellPct: z.number().positive().max(100),
+          }),
+        )
+        .default([]),
+      /** Zero disables the timer. Above zero, a full sell fires this many seconds after entry. */
+      maxHoldSec: z.number().int().nonnegative().default(0),
+      /** Zero disables the check. Above zero, a full sell fires when the dev balance drops by this percent. */
+      devSellDropPct: z.number().min(0).max(100).default(0),
+      /** Multiplies max position and the portfolio percent while the profile is early. */
+      earlySizeScale: z.number().positive().max(1).default(0.4),
+      /** Multiplies max position and the portfolio percent while the profile is balanced. */
+      balancedSizeScale: z.number().positive().max(1).default(0.65),
+      /** linear sizes between the minimum and the profile cap as the score rises. off uses the cap. */
+      scoreSizing: z.enum(['off', 'linear']).default('off'),
+      /** Zero disables. Above zero, positions that share a dev wallet cannot exceed this entry cost. */
+      maxSameDevSol: z.number().nonnegative().default(0),
+      /**
+       * freeze: no buys and no stops. Positions stay open.
+       * stops: no new buys. Stops, trails, and the other exits still run.
+       * flatten: no new buys. Each marked position is sent as a full sell.
+       */
+      onKill: z.enum(['freeze', 'stops', 'flatten']).default('freeze'),
+      /** Zero disables. After this gain from entry, the trail gives back trailTightGivebackPct instead. */
+      trailTightenAfterPct: z.number().min(0).max(10_000).default(0),
+      trailTightGivebackPct: z.number().min(0).max(100).default(0),
     }),
     paper: z.object({
       feeBps: z.number().nonnegative().max(300),
@@ -123,6 +196,17 @@ export const configSchema = z
       maxPriorityFeeLamports: z.number().int().min(0).max(20_000_000).default(1_000_000),
       confirmTimeoutMs: z.number().int().min(500).max(120_000).default(25_000),
       confirmPollMs: z.number().int().min(200).max(10_000).default(1_000),
+      /** rpc uses sendRawTransaction. jito submits the signed swap as a bundle. Paper never sends either. */
+      submitVia: z.enum(['rpc', 'jito']).default('rpc'),
+      jitoBlockEngineUrl: z.string().url().default('https://mainnet.block-engine.jito.wtf/api/v1/bundles'),
+      jitoTipLamports: z.number().int().min(0).max(100_000_000).default(10_000),
+      /** When true, a confirmed live fill prefers the wallet balance over the Jupiter quote. */
+      bookWalletDelta: z.boolean().default(false),
+      /**
+       * How long a broadcast may stay pending before the desk drops it without booking a fill.
+       * Zero waits until the signature confirms, fails, or is cleared by hand.
+       */
+      pendingGiveUpMs: z.number().int().min(0).max(3_600_000).default(600_000),
     }),
     narrator: z.object({
       enabled: z.boolean(),
@@ -148,8 +232,10 @@ export const configSchema = z
     alerts: z
       .object({
         everyNTicks: z.number().int().min(1).max(1_000).default(10),
+        /** A source that has been failing at least this long is called out on the health line. */
+        sourceDegradedMs: z.number().int().min(1_000).max(3_600_000).default(120_000),
       })
-      .default({ everyNTicks: 10 }),
+      .default({ everyNTicks: 10, sourceDegradedMs: 120_000 }),
   })
   .superRefine((config, ctx) => {
     if (config.filters.minTokenAgeSec >= config.filters.maxTokenAgeSec) {
@@ -164,6 +250,34 @@ export const configSchema = z
         code: z.ZodIssueCode.custom,
         path: ['risk', 'minPositionSol'],
         message: 'minPositionSol cannot exceed maxPositionSol',
+      });
+    }
+    const scale =
+      config.filters.profile === 'early'
+        ? config.risk.earlySizeScale
+        : config.filters.profile === 'balanced'
+          ? config.risk.balancedSizeScale
+          : 1;
+    if (config.risk.maxPositionSol * scale + 1e-9 < config.risk.minPositionSol) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['risk', 'minPositionSol'],
+        message: 'minPositionSol cannot exceed the profile position cap',
+      });
+    }
+    if (config.risk.trailTightenAfterPct > 0 && !(config.risk.trailTightGivebackPct > 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['risk', 'trailTightGivebackPct'],
+        message: 'a tighter trail needs trailTightGivebackPct above zero',
+      });
+    }
+    const ladderSum = config.risk.takeProfitSteps.reduce((total, step) => total + step.sellPct, 0);
+    if (ladderSum > 100.001) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['risk', 'takeProfitSteps'],
+        message: 'take-profit steps cannot sell more than 100% of the position',
       });
     }
     if (config.mode === 'live') {
@@ -240,6 +354,7 @@ export interface ProcessEnv {
   SOLANA_RPC_FALLBACK_URLS?: string | undefined;
   SOLANA_SIGNER_SECRET?: string | undefined;
   XAI_API_KEY?: string | undefined;
+  X_BEARER_TOKEN?: string | undefined;
   ALERT_WEBHOOK_URL?: string | undefined;
 }
 
@@ -269,6 +384,8 @@ export function enabledSources(config: AppConfig): SourceId[] {
   if (config.sources.raydium) ids.push('raydium');
   if (config.sources.geckoterminal) ids.push('geckoterminal');
   if (config.sources.fixture) ids.push('fixture');
+  if (config.sources.copyTrade) ids.push('copy');
+  if (config.sources.pumpStream) ids.push('pumpstream');
   return ids;
 }
 
@@ -280,8 +397,17 @@ export function riskWarnings(config: AppConfig): string[] {
   if (config.risk.maxPositionSol > 1) notes.push('max position is above 1 SOL');
   if (config.risk.maxPortfolioPct > 10) notes.push('max portfolio percent is above 10%');
   if (config.filters.bundleMode === 'proxy-largest-holder') {
-    notes.push('bundle % uses the largest holder as a proxy, not same-slot bundle detection');
+    notes.push('bundle % uses the largest holder as a proxy. A same-slot or adjacent-slot cluster can only raise it');
   }
+  if (config.filters.curveEntry === 'allow' || config.filters.profile === 'early') {
+    notes.push('bonding-curve entry is allowed before LP burn or lock is proven');
+  }
+  if (config.filters.profile === 'balanced') {
+    notes.push(`balanced profile can enter a curve once progress reaches ${config.filters.balancedMinProgressPct}%`);
+  }
+  if (config.risk.onKill === 'flatten') notes.push('kill switch sends a full sell for each marked position');
+  if (config.risk.onKill === 'stops') notes.push('kill switch blocks new buys and still runs stops');
+  if (config.execution.submitVia === 'jito') notes.push('live session-key sends go through Jito');
   return notes;
 }
 

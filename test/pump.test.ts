@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { PublicKey } from '@solana/web3.js';
 import { HttpError } from '../src/net/http.js';
 import { earlySlotBundle } from '../src/sources/bundle.js';
 import { PumpFunSource } from '../src/sources/index.js';
 import { bondingProgressPct, parseJupiterPumpTokens, parsePumpCoins } from '../src/sources/parse.js';
-import { PUMP_INITIAL_REAL_TOKEN_RESERVES, parseBondingCurve } from '../src/sources/rpc.js';
+import { creatorFromCurve, PUMP_INITIAL_REAL_TOKEN_RESERVES, parseBondingCurve } from '../src/sources/rpc.js';
 
 const MINT = 'GoodTokenMnt111111111111111111111111111111';
 
@@ -19,9 +20,11 @@ describe('pump.fun discovery', () => {
         complete: false,
         real_token_reserves: Number(PUMP_INITIAL_REAL_TOKEN_RESERVES / 2n),
         twitter: 'https://x.com/example',
+        creator: 'So11111111111111111111111111111111111111112',
       },
     ]);
     assert.equal(rows[0]?.lpBurnedOrLocked, undefined);
+    assert.equal(rows[0]?.devWallet, 'So11111111111111111111111111111111111111112');
     assert.equal(rows[0]?.bondingComplete, false);
     assert.ok(Math.abs((rows[0]?.bondingProgressPct ?? 0) - 50) < 0.01);
     assert.equal(rows[0]?.socialNote, 'https://x.com/example');
@@ -82,6 +85,12 @@ describe('curve and early-slot bundle', () => {
     assert.equal(parseBondingCurve(data)?.complete, true);
     assert.equal(parseBondingCurve(data)?.progressPct, 100);
     assert.equal(parseBondingCurve(new Uint8Array(10)), undefined);
+    const creator = new PublicKey('So11111111111111111111111111111111111111112');
+    const withCreator = new Uint8Array(81);
+    writeU64(withCreator, 24, PUMP_INITIAL_REAL_TOKEN_RESERVES / 2n);
+    withCreator.set(creator.toBytes(), 49);
+    assert.equal(parseBondingCurve(withCreator)?.creator, creator.toBase58());
+    assert.equal(creatorFromCurve(data), undefined);
   });
 
   it('flags only an early slot cluster on a young mint', () => {

@@ -47,7 +47,7 @@ export class HostLimiter {
 }
 
 export interface JsonClient {
-  getJson(url: string): Promise<unknown>;
+  getJson(url: string, headers?: Record<string, string>): Promise<unknown>;
   postJson(url: string, body: unknown): Promise<unknown>;
 }
 
@@ -60,8 +60,8 @@ export interface HttpClientOptions {
 export class HttpClient {
   constructor(private readonly options: HttpClientOptions) {}
 
-  async getJson(url: string): Promise<unknown> {
-    return this.request(url, { method: 'GET' });
+  async getJson(url: string, headers?: Record<string, string>): Promise<unknown> {
+    return this.request(url, { method: 'GET', headers });
   }
 
   async postJson(url: string, body: unknown): Promise<unknown> {

@@ -17,7 +17,7 @@ export function Positions({
   return (
     <div>
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-[22px] font-semibold tracking-tight">{tab === 'open' ? 'Open positions' : 'Closed trades'}</h2>
+        <h2 className="text-lg font-semibold tracking-tight">{tab === 'open' ? 'Open positions' : 'Closed trades'}</h2>
         <div className="flex gap-2">
           <TabButton active={tab === 'open'} onClick={() => setTab('open')}>
             Open {positions.length}
@@ -39,7 +39,7 @@ export function Positions({
 
 function OpenTable({ positions }: { positions: OpenPositionRow[] }) {
   return (
-    <table className="w-full min-w-[640px] text-left text-sm">
+    <table className="desk-table w-full min-w-[640px] text-left text-sm">
       <thead>
         <tr className="text-[11px] tracking-[0.12em] text-muted uppercase">
           <th className="pr-3 pb-2 font-medium">Token</th>
@@ -68,14 +68,14 @@ function OpenTable({ positions }: { positions: OpenPositionRow[] }) {
                   <div className={face(position.symbol, 'font-semibold')}>${position.symbol}</div>
                   <div className="text-xs text-muted">{shortMint(position.mint)}</div>
                 </td>
-                <td className="py-2.5 pr-3 tabular-nums">{sol(position.sizeSol)} SOL</td>
-                <td className="py-2.5 pr-3 tabular-nums">{price(position.entryPriceUsd)}</td>
-                <td className="py-2.5 pr-3 tabular-nums">{mark(position)}</td>
-                <td className={`py-2.5 pr-3 tabular-nums ${color}`}>{signedSol(position.pnlSol)}</td>
-                <td className={`py-2.5 pr-3 font-medium tabular-nums ${color}`}>
+                <td className="py-2.5 pr-3 font-mono tabular-nums">{sol(position.sizeSol)} SOL</td>
+                <td className="py-2.5 pr-3 font-mono tabular-nums">{price(position.entryPriceUsd)}</td>
+                <td className="py-2.5 pr-3 font-mono tabular-nums">{mark(position)}</td>
+                <td className={`py-2.5 pr-3 font-mono tabular-nums ${color}`}>{signedSol(position.pnlSol)}</td>
+                <td className={`py-2.5 pr-3 font-medium font-mono tabular-nums ${color}`}>
                   {position.pnlPct === null ? '--' : `${position.pnlPct > 0 ? '+' : ''}${position.pnlPct.toFixed(1)}%`}
                 </td>
-                <td className="py-2.5">Stop −{Math.round(position.stopLossPct)}%</td>
+                <td className="py-2.5 font-mono tabular-nums">Stop −{Math.round(position.stopLossPct)}%</td>
               </tr>
             );
           })
@@ -87,7 +87,7 @@ function OpenTable({ positions }: { positions: OpenPositionRow[] }) {
 
 function ClosedTable({ closed, now }: { closed: ClosedTradeRow[]; now: number }) {
   return (
-    <table className="w-full min-w-[420px] text-left text-sm">
+    <table className="desk-table w-full min-w-[420px] text-left text-sm">
       <thead>
         <tr className="text-[11px] tracking-[0.12em] text-muted uppercase">
           <th className="pr-3 pb-2 font-medium">Token</th>
@@ -110,9 +110,9 @@ function ClosedTable({ closed, now }: { closed: ClosedTradeRow[]; now: number })
             return (
               <tr key={trade.id} className="border-t border-line">
                 <td className={`py-2.5 pr-3 ${face(trade.symbol, 'font-semibold')}`}>${trade.symbol}</td>
-                <td className="py-2.5 pr-3 tabular-nums">{sol(trade.sizeSol)} SOL</td>
+                <td className="py-2.5 pr-3 font-mono tabular-nums">{sol(trade.sizeSol)} SOL</td>
                 <td className="py-2.5 pr-3 text-muted">{timeAgo(trade.at, now)}</td>
-                <td className={`py-2.5 font-medium tabular-nums ${color}`}>{signedSol(trade.pnlSol)} SOL</td>
+                <td className={`py-2.5 font-medium font-mono tabular-nums ${color}`}>{signedSol(trade.pnlSol)} SOL</td>
               </tr>
             );
           })
@@ -126,7 +126,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
   return (
     <button
       type="button"
-      className={`border px-2 py-1 text-[12px] font-medium tracking-[0.06em] ${active ? 'border-ink bg-mark' : 'border-ink bg-white'}`}
+      className={`rounded-full border px-3 py-1 text-[12px] font-medium ${active ? 'border-ink bg-ink text-paper' : 'border-line bg-card text-muted'}`}
       onClick={onClick}
     >
       {children}

@@ -1,5 +1,9 @@
 import { Connection, PublicKey } from '@solana/web3.js';
-import { looksLikeAddress } from '../util.js';
+import bs58 from 'bs58';
+import { asRecord, looksLikeAddress } from '../util.js';
+import { transferTaxBpsFromMintJson } from './tokenTax.js';
+
+const TOKEN_2022_PROGRAM_ID = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb');
 
 export const BURN_ADDRESSES = new Set(['1nc1nerator11111111111111111111111111111111']);
 
@@ -8,6 +12,8 @@ export interface MintAccountFacts {
   freezeAuthority: string | null | undefined;
   supplyRaw: string | undefined;
   decimals: number | undefined;
+  /** Present only when the mint JSON has a Token-2022 transfer fee. Absent is unknown, not zero. */
+  transferFeeBps?: number;
 }
 
 export interface HolderFacts {
@@ -24,17 +30,20 @@ export function parseMintAccount(data: unknown): MintAccountFacts {
     supplyRaw: undefined,
     decimals: undefined,
   };
-  if (!data || typeof data !== 'object') return empty;
+  const transferFeeBps = transferTaxBpsFromMintJson(data);
+  const withFee = (facts: MintAccountFacts): MintAccountFacts =>
+    transferFeeBps === undefined ? facts : { ...facts, transferFeeBps };
+  if (!data || typeof data !== 'object') return withFee(empty);
   const parsed = (data as { parsed?: { type?: string; info?: Record<string, unknown> } }).parsed;
-  if (!parsed || parsed.type !== 'mint' || !parsed.info) return empty;
+  if (!parsed || parsed.type !== 'mint' || !parsed.info) return withFee(empty);
   const info = parsed.info;
-  return {
+  return withFee({
     mintAuthority: info.mintAuthority === null || typeof info.mintAuthority === 'string' ? info.mintAuthority : undefined,
     freezeAuthority:
       info.freezeAuthority === null || typeof info.freezeAuthority === 'string' ? info.freezeAuthority : undefined,
     supplyRaw: typeof info.supply === 'string' ? info.supply : undefined,
     decimals: typeof info.decimals === 'number' ? info.decimals : undefined,
-  };
+  });
 }
 
 export async function loadMint(connection: Connection, mint: string): Promise<MintAccountFacts> {
@@ -98,6 +107,53 @@ export async function lpLooksBurnedOrLocked(
   return { burnedOrLocked: false, evidence: `lp owner ${owner} is not burn or a trusted locker` };
 }
 
+/**
+ * Raw token balance of `mint` held by `owner`.
+ * A successful empty read is "0". A Token-2022 lookup that fails is unknown.
+ */
+export async function loadDevTokenBalance(connection: Connection, owner: string, mint: string): Promise<string | undefined> {
+  if (!looksLikeAddress(owner) || !looksLikeAddress(mint)) return undefined;
+  const ownerKey = new PublicKey(owner);
+  const mintKey = new PublicKey(mint);
+  const legacy = await connection.getParsedTokenAccountsByOwner(ownerKey, { mint: mintKey });
+  let token2022: typeof legacy;
+  try {
+    token2022 = await connection.getParsedTokenAccountsByOwner(ownerKey, { programId: TOKEN_2022_PROGRAM_ID });
+  } catch {
+    return undefined;
+  }
+  const legacyRaw = sumTokenRows(legacy.value, mint, true);
+  const extraRaw = sumTokenRows(token2022.value, mint, false);
+  if (legacyRaw === undefined || extraRaw === undefined) return undefined;
+  return (legacyRaw + extraRaw).toString();
+}
+
+function sumTokenRows(
+  rows: readonly { account: { data: unknown } }[],
+  mint: string,
+  everyRowIsMint: boolean,
+): bigint | undefined {
+  let total = 0n;
+  for (const row of rows) {
+    const amount = accountAmount(row.account.data, mint);
+    if (amount === 'bad') return undefined;
+    if (amount === 'skip') {
+      if (everyRowIsMint) return undefined;
+      continue;
+    }
+    total += amount;
+  }
+  return total;
+}
+
+function accountAmount(data: unknown, mint: string): bigint | 'skip' | 'bad' {
+  const info = asRecord(asRecord(asRecord(data)?.parsed)?.info);
+  if (!info || info.mint !== mint) return 'skip';
+  const amount = asRecord(info.tokenAmount)?.amount;
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return 'bad';
+  return BigInt(amount);
+}
+
 function ratioPct(part: bigint, whole: bigint): number {
   return Number((part * 10_000n) / whole) / 100;
 }
@@ -108,6 +164,8 @@ export const PUMP_INITIAL_REAL_TOKEN_RESERVES = 793_100_000_000_000n;
 export interface BondingCurveFacts {
   progressPct: number;
   complete: boolean;
+  /** Present when the account includes the creator pubkey after the 49-byte prefix. */
+  creator?: string;
 }
 
 /**
@@ -115,14 +173,31 @@ export interface BondingCurveFacts {
  * Later fields are ignored. A short account is unknown, not complete.
  * `complete` is not LP burn proof.
  */
+/** Creator pubkey stored immediately after the 49-byte curve prefix. Absent on older accounts. */
+export function creatorFromCurve(data: Uint8Array | undefined): string | undefined {
+  if (!data || data.length < 81) return undefined;
+  const raw = data.subarray(49, 81);
+  if (raw.every((byte) => byte === 0)) return undefined;
+  const address = bs58.encode(raw);
+  return looksLikeAddress(address) ? address : undefined;
+}
+
 export function parseBondingCurve(data: Uint8Array | undefined): BondingCurveFacts | undefined {
   if (!data || data.length < 49) return undefined;
+  const creator = creatorFromCurve(data);
   const real = readU64(data, 24);
   const complete = data[48] === 1;
-  if (complete) return { progressPct: 100, complete: true };
-  if (real >= PUMP_INITIAL_REAL_TOKEN_RESERVES) return { progressPct: 0, complete: false };
-  const progressBps = ((PUMP_INITIAL_REAL_TOKEN_RESERVES - real) * 10_000n) / PUMP_INITIAL_REAL_TOKEN_RESERVES;
-  return { progressPct: Number(progressBps) / 100, complete: false };
+  const facts: BondingCurveFacts = complete
+    ? { progressPct: 100, complete: true }
+    : real >= PUMP_INITIAL_REAL_TOKEN_RESERVES
+      ? { progressPct: 0, complete: false }
+      : {
+          progressPct:
+            Number(((PUMP_INITIAL_REAL_TOKEN_RESERVES - real) * 10_000n) / PUMP_INITIAL_REAL_TOKEN_RESERVES) / 100,
+          complete: false,
+        };
+  if (creator) facts.creator = creator;
+  return facts;
 }
 
 export function bondingCurvePda(mint: string): PublicKey | undefined {

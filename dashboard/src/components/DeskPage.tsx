@@ -1,14 +1,36 @@
 import { useEffect, useState } from 'react';
-import { RANGES, type RangeKey } from '../data/curve';
+import { downloadJournal } from '../data/client';
+import { buildCurve, RANGES, sliceCurve, unrealizedSol, type RangeKey } from '../data/curve';
 import type { DeskFeed } from '../data/useDesk';
-import { sol } from '../format';
-import type { ControlAction, DeskSnapshot } from '../types';
-import { buildSheet, RULES, type PositionRow, type SignalRow, type Verdict } from '../sheet';
-import { AccountChart, ChartLegend } from './AccountChart';
-import { Activity } from './Activity';
-import { Agents } from './Agents';
-import { Health } from './Health';
-import { Positions } from './Positions';
+import { face, signedSol, sol, timeAgo } from '../format';
+import type { ActivityItem, AgentId, ControlAction, DeskSnapshot } from '../types';
+
+const STAGES: Array<{ id: AgentId; name: string }> = [
+  { id: 'scout', name: 'Scout' },
+  { id: 'filter', name: 'Filter' },
+  { id: 'analyst', name: 'Analyst' },
+  { id: 'risk', name: 'Risk' },
+  { id: 'executor', name: 'Book' },
+];
+
+const RULES: Record<string, string> = {
+  mint_valid: 'mint',
+  mint_authority_revoked: 'mint authority',
+  freeze_authority_revoked: 'freeze authority',
+  decimals_known: 'decimals',
+  lp_burned_or_locked: 'liquidity lock',
+  min_liquidity: 'liquidity',
+  max_top10_holders: 'top 10',
+  max_bundle_pct: 'bundle',
+  min_volume: 'volume',
+  token_age: 'age',
+  min_unique_buyers: 'unique buyers',
+  honeypot: 'honeypot',
+  dev_sold: 'dev sold',
+  denylist: 'denylist',
+};
+
+const FLOOR_LIMIT = 14;
 
 export function DeskPage({
   desk,
@@ -24,168 +46,233 @@ export function DeskPage({
   onControl: (action: ControlAction) => void;
 }) {
   const [range, setRange] = useState<RangeKey>('30D');
-  const sheet = buildSheet(desk, sample, range);
   const [now, setNow] = useState(() => Date.now());
-  const high = sheet.points.reduce((best, point) => Math.max(best, point.value), Number.NEGATIVE_INFINITY);
-  const low = sheet.points.reduce((best, point) => Math.min(best, point.value), Number.POSITIVE_INFINITY);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
 
+  const windowMs = RANGES.find((item) => item.id === range)?.ms ?? RANGES[2]?.ms ?? 0;
+  const points = sliceCurve(buildCurve(desk, sample), windowMs).map((point) => point.equity);
+  const stats = readSeries(points);
+  const tracks = buildTracks(desk);
+  const visible = tracks.slice(0, FLOOR_LIMIT);
+  const hidden = tracks.length - visible.length;
+  const live = desk.mode === 'live';
+  const paused = desk.control === 'paused';
+  const killed = desk.control === 'killed';
+  const running = !paused && !killed && (feed === 'wired' || feed === 'sample');
+  const down = (desk.sourceHealth ?? []).filter((source) => !source.ok);
+  const unrealized = unrealizedSol(desk.positions);
+
   return (
-    <div className="min-h-screen bg-paper text-ink">
-      <div className="mx-auto max-w-[1080px] px-4 py-6 sm:px-8 sm:py-8">
-        <header className="flex flex-col gap-4 border-b border-ink pb-4 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <div className="inline-block border border-ink bg-mark px-2 py-1 text-[22px] leading-none font-bold tracking-tight">[AI BOT]</div>
-            <p className="mt-2 max-w-xl text-sm text-muted">{sheet.subtitle}</p>
-          </div>
-          <Controls
-            modeLabel={sheet.modeLabel}
-            live={sheet.live}
-            paused={sheet.paused}
-            killed={sheet.killed}
-            onControl={onControl}
-          />
-        </header>
+    <div className={`floor${live ? ' is-live' : ''}${killed ? ' is-killed' : ''}${paused ? ' is-paused' : ''}`}>
+      <header className="mast">
+        <div className="mast-left">
+          <span className="brand">Desk</span>
+          <span>Solana</span>
+          {sample ? <span className="sample-flag">Sample data</span> : null}
+          <span className={running ? 'pulse on' : 'pulse'} aria-hidden />
+        </div>
+        <p
+          className={down.length > 0 ? 'mast-health is-down' : 'mast-health'}
+          title={down.map((source) => `${source.source}: ${source.detail}`).join('\n')}
+        >
+          {(desk.sourceHealth ?? []).length === 0
+            ? 'Sources have not reported'
+            : (desk.sourceHealth ?? []).map((source) => `${source.source} ${source.ok ? 'up' : 'down'}`).join('  ·  ')}
+          <span className="mast-age"> · {timeAgo(desk.updatedAt, now)}</span>
+        </p>
+      </header>
 
-        {sheet.live ? (
-          <p className="mt-4 border border-stop px-3 py-2 text-sm text-stop">
-            Live mode is on. This desk can prepare or broadcast swaps. Meme coins can go to zero. Risk limits stay on. This is not financial advice.
-          </p>
-        ) : null}
-        {sheet.killed ? (
-          <p className="mt-4 border border-stop px-3 py-2 text-sm text-stop">
-            Kill switch is on. Buys and stops are halted, and open positions stay open. Clear it from the terminal with npm run reset-kill -- --i-mean-it.
-          </p>
-        ) : null}
-        {notice ? <p className="mt-4 border border-ink px-3 py-2 text-sm">{notice}</p> : null}
-        <Health desk={desk} />
+      {live ? (
+        <p className="banner banner-live">Live mode. This desk can prepare or broadcast swaps. Meme coins can go to zero. This is not financial advice.</p>
+      ) : null}
+      {killed ? <p className="banner banner-kill">{killCopy(desk)}</p> : null}
+      {notice ? <p className="banner banner-note">{notice}</p> : null}
 
-        <Agents agents={desk.agents} control={desk.control} now={now} />
-
-        <section className="mt-8">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 className="text-[22px] leading-tight font-semibold tracking-tight">{sheet.chartTitle}</h2>
-              <p className="mt-1 text-sm text-muted">{sheet.chartSubtitle}</p>
-            </div>
-            {sheet.sample ? null : (
-              <div className="flex flex-wrap gap-2" role="tablist" aria-label="Account value range">
-                {RANGES.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={item.id === range}
-                    className={`border px-2 py-1 text-[12px] font-medium tracking-[0.06em] ${item.id === range ? 'border-ink bg-mark' : 'border-ink bg-white'}`}
-                    onClick={() => setRange(item.id)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="mt-4">
-            <AccountChart
-              points={sheet.points}
-              markers={sheet.markers}
-              startValue={sheet.startValue}
-              startLabel={sheet.startLabel}
-              yDomain={sheet.yDomain}
-              yTicks={sheet.yTicks}
-              xTicks={sheet.xTicks}
-              unit={sheet.unit}
-              smooth={sheet.smooth}
-            />
-            {sheet.markers.length > 0 ? <ChartLegend /> : null}
-            {!sheet.sample && sheet.points.length > 0 && Number.isFinite(high) && Number.isFinite(low) ? (
-              <p className="mt-2 text-xs text-muted tabular-nums">
-                Start {sol(sheet.startValue)} SOL · High {sol(high)} · Low {sol(low)} · Trades today {desk.metrics.tradesToday}
-              </p>
-            ) : null}
-          </div>
-        </section>
-
-        <section className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-5" aria-label="Account summary">
-          {sheet.stats.map((stat) => (
-            <div key={stat.label} className="border border-ink bg-paper px-3 py-3">
-              <div className="text-[11px] font-medium tracking-[0.14em] text-muted uppercase">{stat.label}</div>
-              <div className={`mt-2 text-[26px] leading-none font-semibold tracking-tight ${toneClass(stat.tone)}`}>{stat.value}</div>
-            </div>
+      <section className="instrument" aria-label="Account equity">
+        {points.length >= 2 ? <Horizon points={points} /> : <p className="horizon-wait">Waiting for a mark</p>}
+        <div className="instrument-shade" aria-hidden />
+        <div className="ranges" role="tablist" aria-label="Equity range">
+          {RANGES.map((item) => (
+            <button key={item.id} type="button" role="tab" aria-selected={item.id === range} onClick={() => setRange(item.id)}>
+              {item.label}
+            </button>
           ))}
-        </section>
-
-        {sheet.book.length > 0 ? (
-          <section className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-6" aria-label="Book detail">
-            {sheet.book.map((stat) => (
-              <div key={stat.label} className="border border-ink bg-paper px-3 py-3">
-                <div className="text-[11px] font-medium tracking-[0.14em] text-muted uppercase">{stat.label}</div>
-                <div className={`mt-2 text-xl leading-none font-semibold tracking-tight ${toneClass(stat.tone)}`}>{stat.value}</div>
-              </div>
-            ))}
-          </section>
-        ) : null}
-
-        <section className="mt-10 grid gap-10 lg:grid-cols-2">
-          <div>
-            <h2 className="text-[22px] font-semibold tracking-tight">Signal feed</h2>
-            <div className="mt-3 overflow-x-auto">
-              {sheet.sample ? <SampleSignals rows={sheet.signals} /> : <LiveSignals rows={sheet.signals} />}
+        </div>
+        <div className="instrument-body">
+          <p className="eyebrow">
+            {desk.equityBasis === 'cash' ? 'Cash' : desk.equityBasis === 'cost' ? 'Cost' : 'Marked'} equity
+          </p>
+          <div className="equity-row">
+            <p className="equity">{desk.equitySol === null ? '—' : sol(desk.equitySol)}</p>
+            <div className="equity-side">
+              <span className="unit">SOL</span>
+              <span className={`day ${toneClass(toneOf(desk.dailyPnlSol))}`}>
+                {desk.dailyPnlSol === null ? 'No day mark' : `${signedSol(desk.dailyPnlSol)} today`}
+              </span>
             </div>
           </div>
-          <div>
-            {sheet.sample ? <SamplePositions rows={sheet.positions} /> : <Positions positions={desk.positions} closed={desk.closed} now={now} />}
-          </div>
-        </section>
+          <dl className="facts">
+            <Fact label="Return" value={signedPct(stats.ret)} tone={toneOf(stats.ret)} />
+            <Fact label="High" value={stats.high === null ? '—' : sol(stats.high)} tone="ink" />
+            <Fact label="Low" value={stats.low === null ? '—' : sol(stats.low)} tone="ink" />
+            <Fact label="Win rate" value={desk.metrics.winRate === null ? '—' : `${Math.round(desk.metrics.winRate)}%`} tone="ink" />
+            <Fact label="Unrealized" value={unrealized === null ? '—' : `${signedSol(unrealized)} SOL`} tone={toneOf(unrealized)} />
+            <Fact label="Open risk" value={desk.metrics.openRiskPct === null ? '—' : `${desk.metrics.openRiskPct.toFixed(1)}%`} tone="ink" />
+          </dl>
+        </div>
+      </section>
 
-        <Activity events={desk.events} live={(feed === 'wired' || feed === 'sample') && desk.control === 'running'} />
-
-        <section className="mt-10 grid gap-10 lg:grid-cols-2">
-          <div>
-            <h2 className="text-[22px] font-semibold tracking-tight">{sheet.narrativeTitle}</h2>
-            <p className="mt-3 max-w-xl text-sm leading-6">{sheet.narrative}</p>
-          </div>
-          <div>
-            <h2 className="text-[22px] font-semibold tracking-tight">Rules it never breaks</h2>
-            <dl className="mt-3">
-              {RULES.map(([label, value]) => (
-                <div key={label} className="flex items-baseline justify-between gap-6 border-b border-line py-2.5 text-sm">
-                  <dt>{label}</dt>
-                  <dd className="shrink-0 font-medium tabular-nums">{value}</dd>
+      <section className="machine" aria-label="Mint floor">
+        <div className="cols stage-head">
+          <p className="logger">
+            Logger · {agentOf(desk, 'logger')?.lastAction ?? 'Waiting'} · {timeAgo(agentOf(desk, 'logger')?.lastAt ?? null, now)}
+          </p>
+          <div className="stages">
+            {STAGES.map((stage) => {
+              const agent = agentOf(desk, stage.id);
+              return (
+                <div key={stage.id} className={agent?.state === 'working' ? 'stage is-hot' : 'stage'}>
+                  <span className="stage-name">{stage.name}</span>
+                  <span className="stage-action" title={agent?.lastAction ?? ''}>
+                    {agent?.lastAction ?? 'Waiting'}
+                  </span>
                 </div>
-              ))}
-            </dl>
+              );
+            })}
           </div>
-        </section>
+          <span className="mark-label">PnL</span>
+        </div>
+        {(desk.killSummary ?? []).length > 0 ? (
+          <p className="kills">
+            {(desk.killSummary ?? []).slice(0, 6).map((row) => (
+              <span key={row.rule}>
+                {RULES[row.rule] ?? row.rule.replaceAll('_', ' ')} <b>{row.count}</b>
+              </span>
+            ))}
+          </p>
+        ) : null}
+        <ol className="tracks">
+          {visible.length === 0 ? (
+            <li className="track cols">
+              <p className="symbol symbol-dead">No mints yet</p>
+              <p className="reason">The floor fills when Scout lists a coin and the later stages keep or kill it.</p>
+            </li>
+          ) : (
+            visible.map((track, index) => (
+              <li
+                key={track.key}
+                className={`track cols${track.dead ? ' is-dead' : ' is-alive'}${index === 0 ? ' is-latest' : ''}`}
+                aria-label={`${track.symbol}, ${track.dead ? 'stopped' : 'through'}. ${track.reason}`}
+              >
+                <div className="token">
+                  <span className={face(track.symbol, track.dead ? 'symbol symbol-dead' : 'symbol symbol-live')}>{track.symbol}</span>
+                  <p className="reason">{track.reason}</p>
+                  <time className="when" dateTime={track.at}>
+                    {timeAgo(track.at, now)}
+                  </time>
+                </div>
+                <div className="rail" style={{ ['--stage' as string]: track.stage }} aria-hidden>
+                  <span className="rail-line" />
+                  {[0, 1, 2, 3, 4].map((node) => {
+                    const reached = node <= track.stage;
+                    const broke = track.dead && node === track.stage;
+                    return <span key={node} className={broke ? 'node break' : reached ? 'node on' : 'node'} />;
+                  })}
+                </div>
+                <div className="mark">
+                  {track.pnl ? <span className={`pnl ${toneClass(track.pnlTone)}`}>{track.pnl}</span> : null}
+                  {track.size ? <span className="size">{track.size}</span> : null}
+                </div>
+              </li>
+            ))
+          )}
+          {hidden > 0 ? <li className="more">{hidden} older mints stay off this floor.</li> : null}
+          <li className="colophon">
+            {floorLine(desk)} Hard kills stay hard. A later stage cannot overrule mint authority, freeze authority, or liquidity that is not burned or locked.
+            {sample ? ' Every number on this floor is sample data.' : ''} Meme coins can go to zero. This is not financial advice.
+          </li>
+        </ol>
+      </section>
 
-        <footer className="mt-10 max-w-3xl text-xs leading-5 text-muted">
-          Meme coins are extremely high risk and most go to zero. Run in paper mode first, use a dedicated wallet with only what you can
-          afford to lose, and never share private keys.
-          {sheet.sample ? ' Every number on this page is sample data.' : ''} This is not financial advice.
-        </footer>
-      </div>
+      <Dock
+        live={live}
+        paused={paused}
+        killed={killed}
+        profile={desk.profile ?? 'conservative'}
+        sample={sample}
+        onControl={onControl}
+      />
     </div>
   );
 }
 
-function Controls({
-  modeLabel,
+function Fact({ label, value, tone }: { label: string; value: string; tone: 'up' | 'down' | 'ink' }) {
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd className={toneClass(tone)}>{value}</dd>
+    </div>
+  );
+}
+
+function Horizon({ points }: { points: number[] }) {
+  const width = 1200;
+  const height = 420;
+  let min = Math.min(...points);
+  let max = Math.max(...points);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+  if (min === max) {
+    min -= 1;
+    max += 1;
+  }
+  const pad = (max - min) * 0.22;
+  min -= pad;
+  max += pad;
+  const xOf = (index: number) => (index / Math.max(1, points.length - 1)) * width;
+  const yOf = (value: number) => height - ((value - min) / (max - min)) * height * 0.62 - height * 0.22;
+  const line = points.map((value, index) => `${index === 0 ? 'M' : 'L'} ${xOf(index).toFixed(1)} ${yOf(value).toFixed(1)}`).join(' ');
+  const last = points.length - 1;
+  const area = `${line} L ${xOf(last).toFixed(1)} ${height} L 0 ${height} Z`;
+  const endX = xOf(last);
+  const endY = yOf(points[last] ?? min);
+
+  return (
+    <svg className="horizon" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden>
+      <defs>
+        <linearGradient id="horizon-fill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#ff4d1c" stopOpacity="0.42" />
+          <stop offset="72%" stopColor="#ff4d1c" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={area} fill="url(#horizon-fill)" />
+      <path d={line} fill="none" stroke="#ff4d1c" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      <circle cx={endX} cy={endY} r="5" fill="#ff4d1c" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+function Dock({
   live,
   paused,
   killed,
+  profile,
+  sample,
   onControl,
 }: {
-  modeLabel: string;
   live: boolean;
   paused: boolean;
   killed: boolean;
+  profile: 'conservative' | 'balanced' | 'early';
+  sample: boolean;
   onControl: (action: ControlAction) => void;
 }) {
   const [armed, setArmed] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const profileLabel = profile === 'early' ? 'Early' : profile === 'balanced' ? 'Balanced' : 'Conservative';
 
   useEffect(() => {
     if (!armed) return;
@@ -194,23 +281,28 @@ function Controls({
   }, [armed]);
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className={`border bg-white px-3 py-2 text-[12px] font-medium tracking-[0.08em] ${live || killed ? 'border-stop text-stop' : 'border-ink'}`}>
-        {modeLabel}
-      </span>
-      <span className="border border-ink bg-white px-3 py-2 text-[12px] font-medium tracking-[0.08em]">SOLANA</span>
-      <button
-        type="button"
-        disabled={killed}
-        className="border border-ink bg-white px-3 py-2 text-[12px] font-medium tracking-[0.08em] disabled:opacity-40"
-        onClick={() => onControl(paused ? 'resume' : 'pause')}
+    <aside className={`dock${live ? ' dock-live' : ''}`} aria-label="Desk controls">
+      <p className={live ? 'dock-mode is-live' : 'dock-mode is-paper'}>{live ? 'Live' : 'Paper'}</p>
+      <p
+        className="dock-profile"
+        title={
+          profile === 'early'
+            ? 'Early can buy a bonding curve before LP burn is proven, at a smaller size, after a honeypot quote.'
+            : profile === 'balanced'
+              ? 'Balanced can buy a curve only after it is most of the way to graduation.'
+              : 'Conservative waits for LP burned or locked, unless curve entry is explicitly allowed.'
+        }
       >
+        {profileLabel}
+      </p>
+      <p className={killed ? 'dock-state is-killed' : 'dock-state'}>{killed ? 'Killed' : paused ? 'Paused' : 'Running'}</p>
+      <button type="button" disabled={killed} onClick={() => onControl(paused ? 'resume' : 'pause')}>
         {paused ? 'Resume' : 'Pause'}
       </button>
       <button
         type="button"
+        className={armed ? 'stop is-armed' : 'stop'}
         disabled={killed}
-        className="border border-stop bg-white px-3 py-2 text-[12px] font-medium tracking-[0.04em] text-stop disabled:opacity-60"
         onClick={() => {
           if (killed) return;
           if (!armed) {
@@ -223,117 +315,172 @@ function Controls({
       >
         {killed ? 'Stopped' : armed ? 'Confirm stop' : 'Emergency stop'}
       </button>
-    </div>
+      {sample ? null : (
+        <button
+          type="button"
+          onClick={() => {
+            setExportError(null);
+            void downloadJournal().catch((error: unknown) => {
+              setExportError(error instanceof Error ? error.message : 'Export failed');
+            });
+          }}
+        >
+          Export journal
+        </button>
+      )}
+      {exportError ? <p className="dock-error">{exportError}</p> : null}
+    </aside>
   );
 }
 
-function LiveSignals({ rows }: { rows: SignalRow[] }) {
-  return (
-    <table className="w-full min-w-[420px] text-left text-sm">
-      <thead>
-        <tr className="text-[11px] tracking-[0.12em] text-muted uppercase">
-          <th className="pr-4 pb-2 font-medium whitespace-nowrap">Token</th>
-          <th className="pr-4 pb-2 font-medium whitespace-nowrap">Agent</th>
-          <th className="pr-4 pb-2 font-medium whitespace-nowrap">What happened</th>
-          <th className="pb-2 font-medium whitespace-nowrap">Verdict</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.length === 0 ? (
-          <tr>
-            <td colSpan={4} className="border-t border-line py-3 text-muted">
-              No signals yet.
-            </td>
-          </tr>
-        ) : (
-          rows.map((row, index) => (
-            <tr key={`${row.token}-${row.note}-${index}`} className="border-t border-line">
-              <td className="py-2.5 pr-3 font-semibold">{row.token}</td>
-              <td className="py-2.5 pr-3">{row.source}</td>
-              <td className="py-2.5 pr-3 text-muted">{row.note || '--'}</td>
-              <td className="py-2.5">
-                <VerdictChip verdict={row.verdict} />
-              </td>
-            </tr>
-          ))
-        )}
-      </tbody>
-    </table>
-  );
+interface Track {
+  key: string;
+  symbol: string;
+  stage: number;
+  dead: boolean;
+  reason: string;
+  at: string;
+  pnl: string | null;
+  pnlTone: 'up' | 'down' | 'ink';
+  size: string | null;
 }
 
-function SampleSignals({ rows }: { rows: SignalRow[] }) {
-  return (
-    <table className="w-full min-w-[520px] text-left text-sm">
-      <thead>
-        <tr className="text-[11px] tracking-[0.12em] text-muted uppercase">
-          <th className="pb-2 font-medium">Token</th>
-          <th className="pb-2 font-medium">Source</th>
-          <th className="pb-2 font-medium">Liquidity</th>
-          <th className="pb-2 font-medium">Top 10</th>
-          <th className="pb-2 font-medium">AI</th>
-          <th className="pb-2 font-medium">Verdict</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr key={row.token} className="border-t border-line">
-            <td className="py-2.5 pr-3 font-semibold">{row.token}</td>
-            <td className="py-2.5 pr-3">{row.source}</td>
-            <td className="py-2.5 pr-3 tabular-nums">{row.liquidity}</td>
-            <td className="py-2.5 pr-3 tabular-nums">{row.top10}</td>
-            <td className="py-2.5 pr-3 tabular-nums">{row.ai}</td>
-            <td className="py-2.5">
-              <VerdictChip verdict={row.verdict} />
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
+function buildTracks(desk: DeskSnapshot): Track[] {
+  const bySymbol = new Map<string, Track>();
 
-function SamplePositions({ rows }: { rows: PositionRow[] }) {
-  return (
-    <div>
-      <h2 className="text-[22px] font-semibold tracking-tight">Open positions</h2>
-      <div className="mt-3 overflow-x-auto">
-        <table className="w-full min-w-[460px] text-left text-sm">
-          <thead>
-            <tr className="text-[11px] tracking-[0.12em] text-muted uppercase">
-              <th className="pb-2 font-medium">Token</th>
-              <th className="pb-2 font-medium">Size</th>
-              <th className="pb-2 font-medium">Entry</th>
-              <th className="pb-2 font-medium">P&L</th>
-              <th className="pb-2 font-medium">Exit</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.token + row.entry} className="border-t border-line">
-                <td className="py-2.5 pr-3 font-semibold">{row.token}</td>
-                <td className="py-2.5 pr-3 tabular-nums">{row.size}</td>
-                <td className="py-2.5 pr-3 tabular-nums">{row.entry}</td>
-                <td className={`py-2.5 pr-3 font-medium tabular-nums ${toneClass(row.pnlTone)}`}>{row.pnl}</td>
-                <td className="py-2.5">{row.exit}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
+  const ensure = (symbol: string, at: string): Track => {
+    const key = symbol.trim().toUpperCase() || 'UNKNOWN';
+    const existing = bySymbol.get(key);
+    if (existing) return existing;
+    const created: Track = {
+      key,
+      symbol: key === 'UNKNOWN' ? 'Unknown' : key,
+      stage: 0,
+      dead: false,
+      reason: '',
+      at,
+      pnl: null,
+      pnlTone: 'ink',
+      size: null,
+    };
+    bySymbol.set(key, created);
+    return created;
+  };
 
-function VerdictChip({ verdict }: { verdict: Verdict }) {
-  if (verdict === 'BUY') {
-    return <span className="inline-block bg-mark px-1.5 py-0.5 text-[11px] font-bold tracking-wide">{verdict}</span>;
+  const chronological = [...desk.events].reverse();
+  for (const event of chronological) {
+    if (isScoutListing(event)) continue;
+    const row = ensure(event.title, event.at);
+    row.at = event.at;
+    if (event.kind === 'filtered') {
+      row.stage = 1;
+      row.dead = true;
+      row.reason = event.detail;
+    } else if (event.kind === 'skipped') {
+      row.stage = 2;
+      row.dead = true;
+      row.reason = event.detail;
+    } else if (event.kind === 'scored') {
+      row.stage = 3;
+      row.dead = true;
+      row.reason = event.detail;
+    } else if (event.kind === 'traded') {
+      row.stage = 4;
+      row.dead = false;
+      row.reason = event.detail;
+    }
   }
-  return <span className="inline-block border border-ink px-1.5 py-0.5 text-[11px] font-bold tracking-wide">{verdict}</span>;
+
+  for (const trade of desk.closed) {
+    const row = bySymbol.get(trade.symbol.trim().toUpperCase());
+    if (!row) continue;
+    if (row.pnl === null && trade.pnlSol !== null) {
+      row.pnl = signedSol(trade.pnlSol);
+      row.pnlTone = toneOf(trade.pnlSol);
+    }
+    if (!row.size) row.size = `${sol(trade.sizeSol)} SOL`;
+  }
+
+  for (const pending of desk.pending ?? []) {
+    const row = ensure(pending.symbol, desk.updatedAt);
+    if (row.stage < 4) row.stage = 4;
+    row.dead = false;
+    if (!row.reason) row.reason = pending.kind === 'confirming' ? 'Waiting for confirmation.' : 'Unsigned. Not broadcast.';
+  }
+
+  for (const position of desk.positions) {
+    const row = ensure(position.symbol, desk.updatedAt);
+    row.stage = 4;
+    row.dead = false;
+    row.pnl = position.pnlSol === null ? null : signedSol(position.pnlSol);
+    row.pnlTone = toneOf(position.pnlSol);
+    row.size = `${sol(position.sizeSol)} SOL`;
+    if (!row.reason) row.reason = `Stop −${Math.round(position.stopLossPct)}%`;
+  }
+
+  return [...bySymbol.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+function isScoutListing(event: ActivityItem): boolean {
+  return event.kind === 'skipped' && event.title === 'Scout';
+}
+
+function agentOf(desk: DeskSnapshot, id: AgentId) {
+  return desk.agents.find((agent) => agent.id === id);
+}
+
+function floorLine(desk: DeskSnapshot): string {
+  if (desk.positions.length > 0) {
+    return `Open book: ${desk.positions.map((position) => position.symbol).join(', ')}.`;
+  }
+  const top = desk.killSummary?.[0];
+  const because = top ? ` Most kills are ${RULES[top.rule] ?? top.rule.replaceAll('_', ' ')}.` : '';
+  return `Nothing is in the book.${because}`;
+}
+
+function killCopy(desk: DeskSnapshot): string {
+  if (desk.onKill === 'flatten') {
+    return 'Kill switch is on. New buys are blocked, and marked positions are sent as full sells. Clear it from the terminal with npm run reset-kill -- --i-mean-it.';
+  }
+  if (desk.onKill === 'stops') {
+    return 'Kill switch is on. New buys are blocked. Stops still run. Clear it from the terminal with npm run reset-kill -- --i-mean-it.';
+  }
+  return 'Kill switch is on. Buys and stops are halted, and open positions stay open. Clear it from the terminal with npm run reset-kill -- --i-mean-it.';
+}
+
+function readSeries(points: number[]): { ret: number | null; high: number | null; low: number | null } {
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (first === undefined || last === undefined) return { ret: null, high: null, low: null };
+  let high = first;
+  let low = first;
+  let peak = first;
+  let dip = 0;
+  for (const value of points) {
+    high = Math.max(high, value);
+    low = Math.min(low, value);
+    peak = Math.max(peak, value);
+    if (peak > 0) dip = Math.min(dip, ((value - peak) / peak) * 100);
+  }
+  const ret = points.length < 2 || first === 0 ? null : ((last - first) / Math.abs(first)) * 100;
+  return { ret, high, low: points.length < 2 ? null : low === high ? null : dip === 0 ? low : low };
+}
+
+function signedPct(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  const body = `${Math.abs(value).toFixed(1)}%`;
+  if (value > 0) return `+${body}`;
+  if (value < 0) return `-${body}`;
+  return body;
+}
+
+function toneOf(value: number | null): 'up' | 'down' | 'ink' {
+  if (value === null || value === 0) return 'ink';
+  return value > 0 ? 'up' : 'down';
 }
 
 function toneClass(tone: 'up' | 'down' | 'ink'): string {
-  if (tone === 'up') return 'text-up';
-  if (tone === 'down') return 'text-down';
-  return 'text-ink';
+  if (tone === 'up') return 'up';
+  if (tone === 'down') return 'down';
+  return 'ink';
 }

@@ -27,14 +27,14 @@ export function Activity({ events, live }: { events: ActivityItem[]; live: boole
   }, [events]);
 
   return (
-    <section id="feed" className="mt-10">
+    <section id="feed" className="panel p-5">
       <header className="flex items-baseline justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-[22px] font-semibold tracking-tight">
+        <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
           Activity
           <span className={`h-2 w-2 ${live ? 'bg-up' : 'bg-line'}`} />
           <span className={`text-xs font-medium tracking-[0.12em] uppercase ${live ? 'text-up' : 'text-muted'}`}>{live ? 'Live' : 'Idle'}</span>
         </h2>
-        <span className="text-xs text-muted tabular-nums">{events.length}</span>
+        <span className="font-mono text-xs text-muted tabular-nums">{events.length}</span>
       </header>
       {events.length === 0 ? (
         <p className="mt-3 border-t border-line py-3 text-sm text-muted">No prints yet.</p>
@@ -43,9 +43,9 @@ export function Activity({ events, live }: { events: ActivityItem[]; live: boole
           {events.map((event) => {
             const look = paint(event);
             return (
-              <li key={event.id} className={`grid grid-cols-[4.5rem_4.5rem_minmax(0,1fr)] gap-3 border-b border-line py-2.5 text-sm ${hot.has(event.id) ? 'bg-mark/40' : ''}`}>
-                <time className="text-xs text-muted tabular-nums">{clock(event.at)}</time>
-                <span className={`h-fit border px-1.5 py-0.5 text-[11px] font-bold tracking-wide ${look.className}`}>{look.tag}</span>
+              <li key={event.id} className={`grid grid-cols-[4.5rem_4.5rem_minmax(0,1fr)] gap-3 border-b border-line py-2.5 text-sm last:border-0 ${hot.has(event.id) ? 'bg-mark/40' : ''}`}>
+                <time className="font-mono text-xs text-muted tabular-nums">{clock(event.at)}</time>
+                <span className={`h-fit rounded-full border px-2 py-0.5 text-center text-[11px] font-bold tracking-wide ${look.className}`}>{look.tag}</span>
                 <div className="min-w-0">
                   <div className="font-semibold">{event.title}</div>
                   <p className="text-muted">{event.detail}</p>
@@ -63,7 +63,7 @@ function paint(event: ActivityItem): { tag: string; className: string } {
   if (event.kind !== 'traded') return kindStyle[event.kind];
   const detail = event.detail.toLowerCase();
   if (detail.includes('sell')) return { tag: 'Sell', className: 'border-ink' };
-  if (detail.includes('buy')) return { tag: 'Buy', className: 'border-ink bg-mark' };
+  if (detail.includes('buy')) return { tag: 'Buy', className: 'border-ink bg-mark text-[#1c1504]' };
   return kindStyle.traded;
 }
 

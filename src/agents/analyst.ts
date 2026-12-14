@@ -1,6 +1,7 @@
 import type { AppConfig } from '../config.js';
+import { socialScoreFromNote } from '../sources/social.js';
 import type { AnalystView, SecuritySnapshot, TokenCandidate } from '../types.js';
-import { clamp, round } from '../util.js';
+import { clamp, isFiniteNumber, round } from '../util.js';
 
 export interface HolderPoint {
   holderCount: number;
@@ -78,6 +79,13 @@ export function analyze(
       note: snap.bundleEvidence ?? `${snap.bundlePct}% concentration drag`,
     });
   }
+  const contextNudge = contextFactors(snap, factors);
+  const quantitative = clamp(weighted - bundlePenalty + contextNudge, 0, 100);
+  let score = quantitative;
+  const socialScore =
+    isFiniteNumber(snap.socialScore) && snap.socialScore >= 0 && snap.socialScore <= 100
+      ? snap.socialScore
+      : socialScoreFromNote(snap.socialNote);
   if (socialSignals === 'observe') {
     factors.push({
       name: 'social',
@@ -85,8 +93,81 @@ export function analyze(
       weight: 0,
       note: snap.socialNote ? 'social link present; not scored' : 'no social signal; not a kill',
     });
+  } else if (socialSignals === 'score' && socialScore !== undefined) {
+    // At most 6 points toward the social score. This cannot kill, approve, or waive a filter.
+    const delta = clamp(socialScore - quantitative, -6, 6);
+    score = clamp(quantitative + delta, 0, 100);
+    const signed = `${delta >= 0 ? '+' : ''}${round(delta, 2)}`;
+    factors.push({
+      name: 'social',
+      raw: 0,
+      weight: 0,
+      note: `nudged ${signed} toward social score ${socialScore}; not an approval`,
+    });
   }
-  const score = round(clamp(weighted - bundlePenalty, 0, 100), 2);
+  if (snap.migrationReady === true) {
+    factors.push({
+      name: 'migration',
+      raw: 0,
+      weight: 0,
+      note: 'curve complete and LP present; not an approval',
+    });
+  }
 
-  return { agent: 'analyst', mint: candidate.mint, symbol: candidate.symbol, score, factors };
+  return { agent: 'analyst', mint: candidate.mint, symbol: candidate.symbol, score: round(score, 2), factors };
+}
+
+/**
+ * Small quantitative nudges. Each one is zero when its input is unknown.
+ * They cannot approve a mint and they cannot waive a kill. A dev sale only subtracts.
+ */
+function contextFactors(snap: SecuritySnapshot, factors: AnalystView['factors']): number {
+  let nudge = 0;
+  if (isFiniteNumber(snap.ageSec)) {
+    const ageNudge = round(clamp(((86_400 - snap.ageSec) / 86_400) * 3, -3, 3), 2);
+    nudge += ageNudge;
+    factors.push({
+      name: 'relativeAge',
+      raw: ageNudge / 100,
+      weight: 0,
+      note: `age ${snap.ageSec}s versus a one-day window; nudge ${signed(ageNudge)}`,
+    });
+  }
+  if (isFiniteNumber(snap.volume5mUsd) && isFiniteNumber(snap.volume24hUsd) && snap.volume24hUsd > 0) {
+    const pace = snap.volume24hUsd / 288;
+    const share = pace > 0 ? snap.volume5mUsd / pace : 0;
+    const volumeNudge = round(clamp((share - 1) * 1.5, -3, 3), 2);
+    nudge += volumeNudge;
+    factors.push({
+      name: 'relativeVolume',
+      raw: volumeNudge / 100,
+      weight: 0,
+      note: `5m volume is ${round(share, 2)}x an even daily pace; nudge ${signed(volumeNudge)}`,
+    });
+  }
+  if (isFiniteNumber(snap.top10HolderPct)) {
+    const holderNudge = round(clamp((20 - snap.top10HolderPct) / 10, -2, 2), 2);
+    nudge += holderNudge;
+    factors.push({
+      name: 'holderDistribution',
+      raw: holderNudge / 100,
+      weight: 0,
+      note: `top 10 hold ${snap.top10HolderPct}%; nudge ${signed(holderNudge)}`,
+    });
+  }
+  if (isFiniteNumber(snap.devSoldPct) && snap.devSoldPct > 0) {
+    const penalty = round(Math.min(8, snap.devSoldPct / 10), 2);
+    nudge -= penalty;
+    factors.push({
+      name: 'devSold',
+      raw: penalty / 100,
+      weight: 0,
+      note: `dev sold ${snap.devSoldPct}% of the first observed balance; penalty ${penalty}. Not a kill`,
+    });
+  }
+  return round(nudge, 2);
+}
+
+function signed(value: number): string {
+  return `${value >= 0 ? '+' : ''}${value}`;
 }

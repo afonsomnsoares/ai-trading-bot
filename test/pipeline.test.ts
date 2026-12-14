@@ -16,6 +16,32 @@ import type { RiskDecision } from '../src/types.js';
 import { appendFileSync } from 'node:fs';
 
 describe('pipeline separation', () => {
+  it('sells when the dev balance dropped and the tick can read it', async () => {
+    const rt = await runtime();
+    rt.config.risk.devSellDropPct = 50;
+    rt.mark = async () => 1;
+    rt.readDevBalance = async () => '0';
+    rt.portfolio.positions.push({
+      mint: 'DevMint1111111111111111111111111111111111',
+      symbol: 'DEV',
+      decimals: 6,
+      tokenRaw: '1000000',
+      tokenUi: 1,
+      entryPriceUsd: 1,
+      entrySol: 0.01,
+      openedAt: rt.now() - 60_000,
+      highWaterPriceUsd: 1,
+      stopLossPct: 15,
+      trailingStopPct: 12,
+      priceMisses: 0,
+      devWallet: 'DevWallet111111111111111111111111111111111',
+      devBalanceRaw: '10000',
+    });
+    const summary = await runTick(rt);
+    assert.equal(summary.exitsApproved, 1);
+    assert.equal(rt.portfolio.positions.length, 0);
+  });
+
   it('does not execute killed mints, and ignores narrator text when sizing', async () => {
     const rt = await runtime();
     const calls: RiskDecision[] = [];
@@ -160,6 +186,7 @@ async function runtime(): Promise<Runtime> {
     controlDir: path.join(dir, 'runtime'),
     outbox: path.join(dir, 'outbox'),
     holderHistory: path.join(dir, 'holders.json'),
+    devBalances: path.join(dir, 'dev-balances.json'),
   };
   const control = new ControlPlane(config.paths.controlDir);
   const portfolio = emptyPortfolio(config.risk.startingEquitySol, Date.now());

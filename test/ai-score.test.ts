@@ -59,6 +59,7 @@ async function runtime(): Promise<Runtime> {
     controlDir: path.join(dir, 'runtime'),
     outbox: path.join(dir, 'outbox'),
     holderHistory: path.join(dir, 'holders.json'),
+    devBalances: path.join(dir, 'dev-balances.json'),
   };
   const portfolio = emptyPortfolio(10, Date.now());
   return {

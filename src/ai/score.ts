@@ -39,6 +39,7 @@ export function withAiAdjustment(
   const cap = Math.min(ABSOLUTE_MAX_AI_ADJUSTMENT, Math.abs(maxAdjustment));
   const applied = round(clamp(adjustment, -cap, cap), 2);
   const base = view.baseScore ?? view.score;
+  const note = `${applied >= 0 ? '+' : ''}${applied}: ${reason.slice(0, 180)}`;
   return {
     agent: 'analyst',
     mint: view.mint,
@@ -47,6 +48,9 @@ export function withAiAdjustment(
     aiAdjustment: applied,
     aiReason: reason.slice(0, 280),
     score: round(clamp(base + applied, 0, 100), 2),
-    factors: view.factors,
+    factors: [
+      ...view.factors.filter((factor) => factor.name !== 'aiAdjustment'),
+      { name: 'aiAdjustment', raw: applied / 100, weight: 0, note },
+    ],
   };
 }

@@ -20,6 +20,20 @@ export async function fetchDesk(): Promise<DeskSnapshot> {
   return (await response.json()) as DeskSnapshot;
 }
 
+export async function downloadJournal(): Promise<void> {
+  const response = await fetch('/api/journal', { signal: AbortSignal.timeout(8000) });
+  if (!response.ok) throw new Error(`journal export ${response.status}`);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'journal.jsonl';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 export async function postControl(action: ControlAction): Promise<DeskSnapshot> {
   const response = await fetch('/api/control', {
     method: 'POST',

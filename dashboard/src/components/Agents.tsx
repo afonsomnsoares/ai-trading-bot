@@ -19,15 +19,31 @@ const working: Record<AgentId, string> = {
   logger: 'Logging',
 };
 
+const roleColor: Record<AgentId, string> = {
+  scout: '#7eb6ff',
+  filter: '#e8b323',
+  analyst: '#c4b5fd',
+  risk: '#ff5d5d',
+  executor: '#3dcc8e',
+  logger: '#f4f0e6',
+};
+
+const order: AgentId[] = ['scout', 'filter', 'analyst', 'risk', 'executor', 'logger'];
+const ink = '#f4f0e6';
+const amber = '#e8b323';
+const paper = '#1c212c';
+
 export function Agents({ agents, control, now }: { agents: AgentCard[]; control: DeskControl; now: number }) {
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  const row = order.map((id) => byId.get(id)).filter((agent): agent is AgentCard => agent !== undefined);
+
   return (
-    <section id="agents" className="mt-8">
-      <h2 className="text-[22px] font-semibold tracking-tight">Agents</h2>
-      <p className="mt-1 max-w-2xl text-sm text-muted">
-        These six run every tick. Risk is the only one that can approve a buy or a stop.
-      </p>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        {agents.map((agent) => (
+    <section id="agents" className="min-w-0">
+      <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-mark">One tick. Nobody skips a stage.</p>
+      <h2 className="mt-1 text-lg font-semibold tracking-tight">The six</h2>
+      <p className="mt-1 max-w-2xl text-sm text-muted">Six of the desk’s own. Risk is the only one that can say yes, and the only one that stays still.</p>
+      <div className="mt-3 flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2 xl:grid xl:grid-cols-6 xl:overflow-visible xl:pb-0">
+        {row.map((agent) => (
           <AgentCardView key={agent.id} agent={agent} control={control} now={now} />
         ))}
       </div>
@@ -38,23 +54,28 @@ export function Agents({ agents, control, now }: { agents: AgentCard[]; control:
 function AgentCardView({ agent, control, now }: { agent: AgentCard; control: DeskControl; now: number }) {
   const state: AgentState = control === 'killed' ? 'blocked' : agent.state;
   const status = statusOf(agent, state);
+  const live = state === 'working';
+  const color = roleColor[agent.id];
   return (
-    <article className="border border-ink px-3 py-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex h-7 w-7 items-center justify-center border border-ink">
-          <AgentGlyph id={agent.id} />
-        </span>
-        <span className={`inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide ${status.className}`}>
-          {state === 'working' ? <span className="agent-live h-1.5 w-1.5 bg-mark" /> : null}
-          {status.label}
-        </span>
+    <article
+      className={`panel flex w-[200px] min-w-[200px] shrink-0 snap-start flex-col items-center px-3 py-4 xl:w-auto xl:min-w-0 ${state === 'blocked' ? 'opacity-45' : ''}`}
+      style={{ borderTop: `3px solid ${color}`, backgroundImage: `linear-gradient(180deg, ${color}29 0%, transparent 46%)` }}
+    >
+      <div className="flex w-full items-center justify-center rounded-2xl py-1" style={{ background: paper }}>
+        <Creature id={agent.id} live={live} />
       </div>
-      <h3 className="mt-3 text-base font-semibold">{agent.name}</h3>
-      <p className="mt-1 text-xs leading-snug text-muted">{role[agent.id]}</p>
-      <p className="mt-3 text-sm leading-snug" title={agent.lastAction}>
+      <span className={`mt-3 inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide ${status.className}`}>
+        {live ? <span className="agent-live h-1.5 w-1.5 rounded-full bg-mark" /> : null}
+        {status.label}
+      </span>
+      <h3 className="mt-2 text-base font-semibold" style={{ color }}>
+        {agent.name}
+      </h3>
+      <p className="mt-1 min-h-8 text-center text-[11px] leading-snug text-muted">{role[agent.id]}</p>
+      <p className="mt-2 w-full truncate text-center text-sm" title={agent.lastAction}>
         {agent.lastAction}
       </p>
-      <p className="mt-2 text-xs text-muted">{timeAgo(agent.lastAt, now)}</p>
+      <p className="mt-1 text-[11px] text-muted">{timeAgo(agent.lastAt, now)}</p>
     </article>
   );
 }
@@ -71,49 +92,103 @@ function statusOf(agent: AgentCard, state: AgentState): { label: string; classNa
   return { label: 'Standby', className: 'text-muted' };
 }
 
-function AgentGlyph({ id }: { id: AgentId }) {
-  const common = { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true } as const;
-  if (id === 'scout') {
-    return (
-      <svg {...common}>
-        <circle cx="7" cy="7" r="3.2" />
-        <path d="M10.2 10.2 13 13" />
-      </svg>
-    );
-  }
-  if (id === 'filter') {
-    return (
-      <svg {...common}>
-        <path d="M3 3h10L9.2 8.2V12l-2.4 1.2V8.2L3 3Z" />
-      </svg>
-    );
-  }
-  if (id === 'analyst') {
-    return (
-      <svg {...common}>
-        <path d="M2.5 11.5 6 7.5l2.2 2L13.5 3.5" />
-        <path d="M10.5 3.5H13.5V6.5" />
-      </svg>
-    );
-  }
-  if (id === 'risk') {
-    return (
-      <svg {...common}>
-        <path d="M8 2.2 13 4.2v4.1c0 3-2.1 4.6-5 5.7-2.9-1.1-5-2.7-5-5.7V4.2L8 2.2Z" />
-      </svg>
-    );
-  }
-  if (id === 'executor') {
-    return (
-      <svg {...common}>
-        <path d="M9 2 4 9h3.2L6.5 14 12 7H8.8L9 2Z" />
-      </svg>
-    );
-  }
+function Creature({ id, live }: { id: AgentId; live: boolean }) {
+  const motion = id === 'risk' ? '' : live ? 'creature-work' : 'creature-idle';
   return (
-    <svg {...common}>
-      <path d="M3 3.5h10v9H3z" />
-      <path d="M5 6.5h6M5 9h4" />
+    <svg viewBox="0 0 120 120" className={`h-28 w-28 ${motion}`} aria-hidden>
+      {id === 'scout' ? <Scout live={live} /> : null}
+      {id === 'filter' ? <Filter live={live} /> : null}
+      {id === 'analyst' ? <Analyst /> : null}
+      {id === 'risk' ? <Risk /> : null}
+      {id === 'executor' ? <Executor live={live} /> : null}
+      {id === 'logger' ? <Logger /> : null}
     </svg>
+  );
+}
+
+function Scout({ live }: { live: boolean }) {
+  return (
+    <g>
+      <path d="M14 64 36 54 36 74Z" fill={ink} />
+      <ellipse cx="58" cy="64" rx="24" ry="15" fill={ink} />
+      <path className={live ? 'wing' : undefined} d="M46 60 74 28 80 62Z" fill={ink} />
+      <circle cx="84" cy="54" r="14" fill={ink} />
+      <polygon points="96,50 114,57 96,64" fill={amber} />
+      <circle cx="88" cy="51" r="2.4" fill={paper} />
+    </g>
+  );
+}
+
+function Filter({ live }: { live: boolean }) {
+  return (
+    <g>
+      <ellipse cx="60" cy="74" rx="26" ry="16" fill={ink} />
+      <path d="M46 62 V42" stroke={ink} strokeWidth="3" strokeLinecap="round" />
+      <path d="M74 62 V42" stroke={ink} strokeWidth="3" strokeLinecap="round" />
+      <circle cx="46" cy="38" r="5" fill={ink} />
+      <circle cx="74" cy="38" r="5" fill={ink} />
+      <circle cx="45" cy="37" r="1.4" fill={paper} />
+      <circle cx="73" cy="37" r="1.4" fill={paper} />
+      <path d="M34 72c-16-6-18-24-6-30 8 8 10 18 8 28Z" fill={ink} />
+      <path className={live ? 'claw' : undefined} d="M86 70c16-8 22-26 8-32-10 10-12 22-8 32Z" fill={amber} />
+    </g>
+  );
+}
+
+function Analyst() {
+  return (
+    <g>
+      <ellipse cx="60" cy="78" rx="26" ry="22" fill={ink} />
+      <circle cx="60" cy="48" r="20" fill={ink} />
+      <polygon points="44,36 50,16 56,36" fill={ink} />
+      <polygon points="76,36 70,16 64,36" fill={ink} />
+      <circle cx="52" cy="50" r="6" fill={paper} />
+      <circle cx="52" cy="50" r="2.4" fill={ink} />
+      <circle cx="70" cy="50" r="7" fill="none" stroke={amber} strokeWidth="2.6" />
+      <circle cx="70" cy="50" r="2.4" fill={paper} />
+      <path d="M54 62h12" stroke={paper} strokeWidth="2" strokeLinecap="round" />
+    </g>
+  );
+}
+
+function Risk() {
+  return (
+    <g>
+      <ellipse cx="52" cy="74" rx="30" ry="18" fill={ink} />
+      <circle cx="84" cy="60" r="16" fill={ink} />
+      <polygon points="96,54 116,44 98,64" fill={amber} />
+      <rect x="28" y="86" width="8" height="16" rx="2" fill={ink} />
+      <rect x="44" y="88" width="8" height="16" rx="2" fill={ink} />
+      <rect x="60" y="86" width="8" height="16" rx="2" fill={ink} />
+      <circle cx="90" cy="58" r="2.2" fill={paper} />
+    </g>
+  );
+}
+
+function Executor({ live }: { live: boolean }) {
+  return (
+    <g className={live ? 'run' : undefined}>
+      <ellipse cx="46" cy="78" rx="12" ry="10" fill={ink} />
+      <ellipse cx="68" cy="70" rx="26" ry="13" fill={ink} />
+      <ellipse cx="86" cy="42" rx="5" ry="16" transform="rotate(-18 86 42)" fill={ink} />
+      <ellipse cx="96" cy="38" rx="5" ry="16" transform="rotate(12 96 38)" fill={amber} />
+      <circle cx="78" cy="62" r="2.2" fill={paper} />
+      <polygon points="92,66 108,70 92,74" fill={ink} />
+    </g>
+  );
+}
+
+function Logger() {
+  return (
+    <g>
+      <ellipse cx="46" cy="82" rx="24" ry="10" fill={ink} />
+      <path d="M64 78c8 0 10-16 4-20" stroke={ink} strokeWidth="3" strokeLinecap="round" fill="none" />
+      <circle cx="66" cy="54" r="2" fill={ink} />
+      <g className="shell">
+        <circle cx="74" cy="58" r="20" fill={ink} />
+        <circle cx="74" cy="58" r="12" fill="none" stroke={paper} strokeWidth="2" />
+        <circle cx="74" cy="58" r="5" fill={amber} />
+      </g>
+    </g>
   );
 }

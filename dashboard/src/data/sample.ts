@@ -5,6 +5,8 @@ export function sampleDesk(now: number): DeskSnapshot {
   return {
     mode: 'paper',
     control: 'running',
+    profile: 'conservative',
+    onKill: 'freeze',
     equitySol: 10.18,
     dailyPnlSol: 0.18,
     equityBasis: 'cost',

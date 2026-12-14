@@ -11,6 +11,14 @@ export interface NarrationBrief {
   killReasons?: string[];
   aiAdjustment?: number;
   aiReason?: string;
+  /** Structured facts. The model cannot turn these into an approval. */
+  context?: {
+    profile?: string;
+    honeypot?: string;
+    devSoldPct?: number;
+    bundleEvidence?: string;
+    onKill?: string;
+  };
 }
 
 const narrationCache = new Map<string, { at: number; text: string }>();
@@ -40,6 +48,7 @@ export async function narrate(brief: NarrationBrief, config: AppConfig, apiKey: 
     killReasons: brief.killReasons ?? [],
     aiAdjustment: brief.aiAdjustment ?? null,
     aiReason: brief.aiReason ?? null,
+    context: brief.context ?? null,
   };
   const input = [
     'You write a short risk comment for a decision that is already final, including a hard kill.',

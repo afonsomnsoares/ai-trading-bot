@@ -1,5 +1,5 @@
 import type { ExecutionResult, PendingConfirmation, PortfolioState } from '../types.js';
-import { applyBuy, applySell } from '../portfolio.js';
+import { applyBuy, applySell, findPosition, partialSellRaw } from '../portfolio.js';
 import { uiFromRaw } from '../util.js';
 
 export type ConfirmState = 'confirmed' | 'failed' | 'pending';
@@ -26,17 +26,31 @@ export function dropConfirmation(state: PortfolioState, signature: string): Pend
   return row;
 }
 
-/** Applies a confirmed quote to the book. The caller has already removed the pending row. */
-export function applyConfirmedFill(state: PortfolioState, pending: PendingConfirmation, now: number): ExecutionResult {
+export interface WalletDelta {
+  /** Raw token amount the wallet holds after a buy, or the raw amount that left on a sell. */
+  tokenRaw?: string;
+  /** Lamports of SOL credited by a sell. */
+  solLamports?: string;
+}
+
+/** Applies a confirmed fill to the book. The caller has already removed the pending row. */
+export function applyConfirmedFill(
+  state: PortfolioState,
+  pending: PendingConfirmation,
+  now: number,
+  wallet?: WalletDelta,
+): ExecutionResult {
+  const bookedWallet = wallet?.tokenRaw !== undefined || wallet?.solLamports !== undefined;
   if (pending.side === 'buy') {
-    const tokenUi = uiFromRaw(pending.outAmount, pending.decimals);
+    const tokenRaw = wallet?.tokenRaw ?? pending.outAmount;
+    const tokenUi = uiFromRaw(tokenRaw, pending.decimals);
     applyBuy(
       state,
       {
         mint: pending.mint,
         symbol: pending.symbol,
         decimals: pending.decimals,
-        tokenRaw: pending.outAmount,
+        tokenRaw,
         tokenUi,
         entryPriceUsd: pending.referencePriceUsd,
         entrySol: pending.sizeSol,
@@ -45,12 +59,18 @@ export function applyConfirmedFill(state: PortfolioState, pending: PendingConfir
         stopLossPct: pending.stopLossPct,
         trailingStopPct: pending.trailingStopPct,
         priceMisses: 0,
+        entryTokenRaw: tokenRaw,
+        devWallet: pending.devWallet,
+        devBalanceRaw: pending.devBalanceRaw,
       },
       pending.sizeSol,
       pending.decisionId,
     );
   } else {
-    const sol = Number(pending.outAmount) / 1_000_000_000;
+    const sol = wallet?.solLamports
+      ? Number(wallet.solLamports) / 1_000_000_000
+      : Number(pending.outAmount) / 1_000_000_000;
+    const held = findPosition(state, pending.mint);
     applySell(
       state,
       pending.mint,
@@ -64,6 +84,7 @@ export function applyConfirmedFill(state: PortfolioState, pending: PendingConfir
         feeSol: 0,
       },
       pending.decisionId,
+      partialSellRaw(pending.tokenRaw, held?.tokenRaw),
     );
   }
   return {
@@ -71,7 +92,9 @@ export function applyConfirmedFill(state: PortfolioState, pending: PendingConfir
     decisionId: pending.decisionId,
     mint: pending.mint,
     status: 'filled',
-    reason: 'confirmed on chain; local position uses the Jupiter quote',
+    reason: bookedWallet
+      ? 'confirmed on chain; local position uses the wallet delta'
+      : 'confirmed on chain; local position uses the Jupiter quote',
     signature: pending.signature,
   };
 }

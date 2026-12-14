@@ -1,16 +1,27 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AppConfig } from '../config.js';
+import { jupiterQuote } from '../execution/jupiter.js';
 import type { HttpClient } from '../net/http.js';
-import type { SecuritySnapshot, TokenCandidate } from '../types.js';
-import { looksLikeAddress, round } from '../util.js';
-import { earlySlotBundle } from './bundle.js';
+import { WSOL_MINT, type SecuritySnapshot, type TokenCandidate } from '../types.js';
+import { asRecord, looksLikeAddress, round, str } from '../util.js';
+import { applyFilters } from '../agents/filter.js';
+import { block0SniperPct } from './block0.js';
+import { correlatedBundle, earlySlotBundle, higherBundle, type FlowPoint } from './bundle.js';
+import { devHoldPct, devSoldPct, MemoryDevBook } from './devWallet.js';
+import { honeypotFromRoundTrip, honeypotRequired } from './honeypot.js';
 import { fetchDexScreenerToken } from './index.js';
 import type { RpcPool } from './rpcPool.js';
 import type { HolderFacts, MintAccountFacts } from './rpc.js';
+import { transferTaxPct } from './tokenTax.js';
+
+/** 0.01 SOL. Quoted, never spent. A buy quote then a sell quote of whatever the buy would receive. */
+const HONEYPOT_PROBE_LAMPORTS = '10000000';
+const DEV_BALANCE_CACHE_MS = 60_000;
 
 export interface Enricher {
   enrich(candidate: TokenCandidate, now: number): Promise<SecuritySnapshot>;
+  devBook?: MemoryDevBook;
 }
 
 export interface HolderMemory {
@@ -45,8 +56,9 @@ export function mergeSnapshot(input: {
   const createdAtMs = market?.createdAtMs ?? candidate.createdAtMs ?? (hint?.ageSec !== undefined ? input.now - hint.ageSec * 1000 : undefined);
   const ageSec = createdAtMs !== undefined ? Math.max(0, Math.round((input.now - createdAtMs) / 1000)) : hint?.ageSec;
 
-  const mintAuthority = input.mint?.mintAuthority ?? hint?.mintAuthority;
-  const freezeAuthority = input.mint?.freezeAuthority ?? hint?.freezeAuthority;
+  // null means the authority is revoked. ?? would turn that null into undefined when the hint is absent.
+  const mintAuthority = input.mint ? input.mint.mintAuthority : hint?.mintAuthority;
+  const freezeAuthority = input.mint ? input.mint.freezeAuthority : hint?.freezeAuthority;
   const supplyRaw = input.mint?.supplyRaw ?? hint?.supplyRaw;
   const decimals = input.mint?.decimals ?? hint?.decimals;
 
@@ -105,7 +117,18 @@ export function mergeSnapshot(input: {
     topHolderOwners: owners,
     bondingProgressPct,
     bondingComplete,
-    socialNote: candidate.socialNote,
+    socialNote: candidate.socialNote ?? hint?.socialNote,
+    socialScore: candidate.socialScore ?? hint?.socialScore,
+    devHoldPct: candidate.devHoldPct ?? hint?.devHoldPct,
+    devWallet: candidate.devWallet ?? hint?.devWallet,
+    devBalanceRaw: candidate.devBalanceRaw ?? hint?.devBalanceRaw,
+    transferTaxPct: candidate.transferTaxPct ?? hint?.transferTaxPct,
+    block0SniperPct: candidate.block0SniperPct ?? hint?.block0SniperPct,
+    honeypot: candidate.honeypot ?? hint?.honeypot,
+    honeypotEvidence: candidate.honeypotEvidence ?? hint?.honeypotEvidence,
+    devSoldPct: candidate.devSoldPct ?? hint?.devSoldPct,
+    migrationReady: candidate.migrationReady ?? hint?.migrationReady ?? (bondingComplete === true && lpBurnedOrLocked === true),
+    copyTradeHits: candidate.copyTradeHits ?? hint?.copyTradeHits,
   };
 }
 
@@ -116,6 +139,7 @@ export class OnChainEnricher implements Enricher {
     private readonly http: HttpClient,
     private readonly rpc: RpcPool | undefined,
     private readonly holders: HolderMemory,
+    readonly devBook: MemoryDevBook = new MemoryDevBook(),
   ) {}
 
   async enrich(candidate: TokenCandidate, now: number): Promise<SecuritySnapshot> {
@@ -128,6 +152,7 @@ export class OnChainEnricher implements Enricher {
         smartWallets: this.config.risk.smartMoneyWallets,
         previousHolders: this.holders.get(candidate.mint),
       });
+      this.applyKnownDevHold(snapshot);
       if (snapshot.holderCount !== undefined) this.holders.set(candidate.mint, snapshot.holderCount, now);
       return snapshot;
     }
@@ -142,8 +167,9 @@ export class OnChainEnricher implements Enricher {
     let mint: MintAccountFacts | undefined;
     let holderFacts: HolderFacts | undefined;
     let lp: { burnedOrLocked: boolean; evidence: string } | undefined;
-    let curve: { progressPct: number; complete: boolean } | undefined;
+    let curve: { progressPct: number; complete: boolean; creator?: string } | undefined;
     let slots: number[] | undefined;
+    let flow: FlowPoint[] | undefined;
     if (this.rpc) {
       try {
         mint = await this.rpc.mintFacts(candidate.mint);
@@ -161,15 +187,23 @@ export class OnChainEnricher implements Enricher {
       } catch {
         lp = undefined;
       }
-      if (candidate.source === 'pumpfun') {
+      if (candidate.source === 'pumpfun' || candidate.source === 'pumpstream') {
         try {
           curve = await this.rpc.bondingCurve(candidate.mint);
         } catch {
           curve = undefined;
         }
       }
+      if (!candidate.devWallet && curve?.creator) candidate.devWallet = curve.creator;
       try {
-        slots = await this.rpc.recentSlots(candidate.mint);
+        const ageGuess =
+          candidate.createdAtMs !== undefined ? Math.max(0, (now - candidate.createdAtMs) / 1000) : undefined;
+        if (this.rpc.recentFlow) {
+          flow = await this.rpc.recentFlow(candidate.mint, ageGuess);
+          slots = flow.map((point) => point.slot);
+        } else {
+          slots = await this.rpc.recentSlots(candidate.mint);
+        }
       } catch {
         slots = undefined;
       }
@@ -188,13 +222,120 @@ export class OnChainEnricher implements Enricher {
       curve,
       previousHolders: this.holders.get(candidate.mint),
     });
-    const cluster = earlySlotBundle(slots ?? [], snapshot.ageSec);
-    if (cluster && (snapshot.bundlePct === undefined || cluster.pct > snapshot.bundlePct)) {
-      snapshot.bundlePct = round(cluster.pct, 2);
-      snapshot.bundleEvidence = `same-slot early flow: ${cluster.count} of ${cluster.total} signatures in slot ${cluster.slot}. This is not a full bundle proof.`;
+    this.raiseBundle(snapshot, slots ?? [], flow ?? []);
+    if (slots !== undefined) {
+      const sniperPct = block0SniperPct(slots);
+      if (sniperPct !== undefined) snapshot.block0SniperPct = sniperPct;
     }
+    if (mint?.transferFeeBps !== undefined) {
+      const taxPct = transferTaxPct(mint.transferFeeBps);
+      if (taxPct !== undefined) snapshot.transferTaxPct = taxPct;
+    }
+    await this.readDevBalance(snapshot, candidate.mint, now);
+    this.applyKnownDevHold(snapshot);
+    await this.maybeProbeHoneypot(candidate, snapshot);
     if (snapshot.holderCount !== undefined) this.holders.set(candidate.mint, snapshot.holderCount, now);
     return snapshot;
+  }
+
+  /** Uses a balance already on the snapshot. Does not invent a wallet or call RPC. */
+  private applyKnownDevHold(snapshot: SecuritySnapshot): void {
+    if (snapshot.devHoldPct !== undefined || !snapshot.devWallet) return;
+    const pct = devHoldPct(snapshot.devBalanceRaw, snapshot.supplyRaw);
+    if (pct !== undefined) snapshot.devHoldPct = pct;
+  }
+
+  /** Same-slot and adjacent-slot clusters can raise bundle percent. They cannot lower it. */
+  private raiseBundle(snapshot: SecuritySnapshot, slots: number[], flow: FlowPoint[]): void {
+    const sameSlot = higherBundle(snapshot.bundlePct, earlySlotBundle(slots, snapshot.ageSec));
+    const adjacent = higherBundle(snapshot.bundlePct, correlatedBundle(flow.length > 0 ? flow : slots.map((slot) => ({ slot })), snapshot.ageSec));
+    const cluster = adjacent && (!sameSlot || adjacent.pct > sameSlot.pct) ? adjacent : sameSlot;
+    if (!cluster) return;
+    snapshot.bundlePct = round(cluster.pct, 2);
+    const wallets = flow.some((point) => point.signer);
+    snapshot.bundleEvidence = wallets
+      ? `adjacent-slot wallets: ${cluster.count} of ${cluster.total} around slot ${cluster.slot}. This can only raise bundle percent.`
+      : `same-slot early flow: ${cluster.count} of ${cluster.total} signatures in slot ${cluster.slot}. This is not a full bundle proof.`;
+  }
+
+  private async readDevBalance(snapshot: SecuritySnapshot, mint: string, now: number): Promise<void> {
+    if (!snapshot.devWallet) return;
+    const cached = this.devBook.fresh(mint, snapshot.devWallet, now, DEV_BALANCE_CACHE_MS);
+    if (cached) {
+      snapshot.devBalanceRaw = cached.latestRaw;
+      snapshot.devSoldPct = devSoldPct(cached.firstRaw, cached.latestRaw);
+      return;
+    }
+    if (snapshot.devBalanceRaw === undefined && this.rpc && snapshot.supplyRaw) {
+      try {
+        const balance = await this.rpc.devTokenBalanceRaw(snapshot.devWallet, mint);
+        if (balance !== undefined) snapshot.devBalanceRaw = balance;
+      } catch {
+        // An unread balance stays unknown. The filter kills it only when the cap is on.
+      }
+    }
+    if (snapshot.devBalanceRaw !== undefined) {
+      snapshot.devSoldPct = this.devBook.observe(mint, snapshot.devWallet, snapshot.devBalanceRaw, now);
+    }
+  }
+
+  /**
+   * Quotes only after the other hard rules pass. A kill on LP or authority does not spend two Jupiter quotes.
+   * An unproven preset on a live mint is cleared when the probe does not run.
+   */
+  private async maybeProbeHoneypot(candidate: TokenCandidate, snapshot: SecuritySnapshot): Promise<void> {
+    if (!honeypotRequired(this.config.filters)) return;
+    const otherKill = applyFilters(candidate, snapshot, this.config.filters).failures.some((failure) => failure.rule !== 'honeypot');
+    if (otherKill) {
+      snapshot.honeypot = undefined;
+      snapshot.honeypotEvidence = undefined;
+      return;
+    }
+    await this.quoteHoneypot(snapshot, candidate.mint);
+  }
+
+  /**
+   * Buy quote WSOL -> mint, then sell quote of that token amount back to WSOL.
+   * Nothing is signed or sent. A failed or missing quote stays unknown.
+   */
+  private async quoteHoneypot(snapshot: SecuritySnapshot, mint: string): Promise<void> {
+    if (!this.http) return;
+    if (snapshot.decimals === undefined) {
+      snapshot.honeypot = undefined;
+      snapshot.honeypotEvidence = undefined;
+      return;
+    }
+    try {
+      const buy = await jupiterQuote(this.http, this.config.execution.jupiterBaseUrl, {
+        inputMint: WSOL_MINT,
+        outputMint: mint,
+        amountRaw: HONEYPOT_PROBE_LAMPORTS,
+        slippageBps: this.config.risk.maxSlippageBps,
+      });
+      const boughtRaw = str(asRecord(buy)?.outAmount);
+      if (!boughtRaw || !/^\d+$/.test(boughtRaw) || boughtRaw === '0') {
+        snapshot.honeypot = undefined;
+        snapshot.honeypotEvidence = undefined;
+        return;
+      }
+      const sell = await jupiterQuote(this.http, this.config.execution.jupiterBaseUrl, {
+        inputMint: mint,
+        outputMint: WSOL_MINT,
+        amountRaw: boughtRaw,
+        slippageBps: this.config.risk.maxSlippageBps,
+      });
+      const soldRaw = str(asRecord(sell)?.outAmount);
+      if (!soldRaw) {
+        snapshot.honeypot = undefined;
+        snapshot.honeypotEvidence = undefined;
+        return;
+      }
+      snapshot.honeypot = honeypotFromRoundTrip({ spentRaw: HONEYPOT_PROBE_LAMPORTS, soldRaw });
+      snapshot.honeypotEvidence = `round trip ${HONEYPOT_PROBE_LAMPORTS} lamports quoted ${soldRaw} lamports back`;
+    } catch {
+      snapshot.honeypot = undefined;
+      snapshot.honeypotEvidence = undefined;
+    }
   }
 }
 

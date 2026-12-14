@@ -8,7 +8,8 @@
     "portfolio": "data/portfolio.json",
     "controlDir": "runtime",
     "outbox": "runtime/outbox",
-    "holderHistory": "data/holder-history.json"
+    "holderHistory": "data/holder-history.json",
+    "devBalances": "data/dev-balances.json"
   },
   "network": {
     "timeoutMs": 8000,
@@ -25,7 +26,9 @@
     "pumpfun": true,
     "raydium": true,
     "geckoterminal": true,
-    "fixture": false
+    "fixture": false,
+    "copyTrade": false,
+    "pumpStream": true
   },
   "endpoints": {
     "dexscreener": "https://api.dexscreener.com",
@@ -33,7 +36,8 @@
     "raydium": "https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=default&sortType=desc&pageSize=20&page=1",
     "geckoterminal": "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1",
     "jupiterTokens": "https://lite-api.jup.ag/tokens/v2/recent",
-    "jupiterPrice": "https://lite-api.jup.ag/price/v3"
+    "jupiterPrice": "https://lite-api.jup.ag/price/v3",
+    "pumpStream": "wss://pumpportal.fun/api/data"
   },
   "filters": {
     "minLiquidityUsd": 15000,
@@ -42,6 +46,16 @@
     "minVolume5mUsd": 2000,
     "minUniqueBuyers": 0,
     "socialSignals": "off",
+    "honeypot": "off",
+    "maxDevHoldPct": 0,
+    "maxTransferTaxPct": 0,
+    "maxBlock0SniperPct": 0,
+    "curveEntry": "deny",
+    "profile": "conservative",
+    "balancedMinProgressPct": 70,
+    "earlyBundleCapPct": 12,
+    "balancedBundleCapPct": 16,
+    "devSoldKillPct": 0,
     "minTokenAgeSec": 180,
     "maxTokenAgeSec": 172800,
     "bundleMode": "proxy-largest-holder",
@@ -76,7 +90,17 @@
     "pauseEntriesOnDailyLoss": true,
     "feeReserveSol": 0.02,
     "smartMoneyWallets": [],
-    "smartMoneyFile": ""
+    "smartMoneyFile": "",
+    "takeProfitSteps": [],
+    "maxHoldSec": 0,
+    "devSellDropPct": 0,
+    "earlySizeScale": 0.4,
+    "balancedSizeScale": 0.65,
+    "scoreSizing": "off",
+    "maxSameDevSol": 0,
+    "onKill": "freeze",
+    "trailTightenAfterPct": 0,
+    "trailTightGivebackPct": 0
   },
   "paper": {
     "feeBps": 30,
@@ -93,7 +117,12 @@
     "priorityLevelExit": "high",
     "maxPriorityFeeLamports": 1000000,
     "confirmTimeoutMs": 25000,
-    "confirmPollMs": 1000
+    "confirmPollMs": 1000,
+    "submitVia": "rpc",
+    "jitoBlockEngineUrl": "https://mainnet.block-engine.jito.wtf/api/v1/bundles",
+    "jitoTipLamports": 10000,
+    "bookWalletDelta": false,
+    "pendingGiveUpMs": 600000
   },
   "narrator": {
     "enabled": false,
@@ -108,6 +137,7 @@
     "cacheMs": 600000
   },
   "alerts": {
-    "everyNTicks": 10
+    "everyNTicks": 10,
+    "sourceDegradedMs": 120000
   }
 }

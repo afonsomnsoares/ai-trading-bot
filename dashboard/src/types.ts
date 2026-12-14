@@ -63,6 +63,8 @@ export interface DeskSnapshot {
   killSummary?: Array<{ rule: string; count: number }>;
   sourceHealth?: Array<{ source: string; ok: boolean; detail: string }>;
   pending?: Array<{ mint: string; symbol: string; kind: 'unsigned' | 'confirming'; signature?: string }>;
+  profile?: 'conservative' | 'balanced' | 'early';
+  onKill?: 'freeze' | 'stops' | 'flatten';
   updatedAt: string;
 }
 

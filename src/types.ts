@@ -9,7 +9,7 @@ export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 
 export const LIVE_CONFIRM_PHRASE = 'I_UNDERSTAND_I_CAN_LOSE_EVERYTHING';
 
-export type SourceId = 'dexscreener' | 'pumpfun' | 'raydium' | 'geckoterminal' | 'fixture';
+export type SourceId = 'dexscreener' | 'pumpfun' | 'raydium' | 'geckoterminal' | 'fixture' | 'copy' | 'pumpstream';
 
 export type SigningMode = 'prepare-only' | 'session-key';
 
@@ -47,6 +47,21 @@ export interface TokenCandidate {
   bondingComplete?: boolean;
   /** Placeholder for a later social/X signal. It is never a filter pass. */
   socialNote?: string;
+  /** 0–100 when a social source scored this mint. Absence is not a pass. */
+  socialScore?: number;
+  devHoldPct?: number;
+  devWallet?: string;
+  devBalanceRaw?: string;
+  transferTaxPct?: number;
+  block0SniperPct?: number;
+  honeypot?: 'clean' | 'trap';
+  honeypotEvidence?: string;
+  /** Percent of the first observed dev balance that has been sold. Unknown stays unknown. */
+  devSoldPct?: number;
+  /** True only when the bonding curve is complete and a pool exists. Not an approval. */
+  migrationReady?: boolean;
+  /** Watched wallets that bought this mint. A hit is a candidate, not an approval. */
+  copyTradeHits?: number;
   /**
    * Offline fixture payload. Honored only when source === 'fixture' and mode is paper.
    * Live mode refuses to boot if the fixture source is enabled.
@@ -59,6 +74,7 @@ export interface ScoutReport {
   runId: string;
   discovered: TokenCandidate[];
   errors: Array<{ source: SourceId; message: string }>;
+  timings: Array<{ source: SourceId; ms: number; ok: boolean }>;
 }
 
 /**
@@ -93,6 +109,19 @@ export interface SecuritySnapshot {
   bondingProgressPct?: number;
   bondingComplete?: boolean;
   socialNote?: string;
+  socialScore?: number;
+  devHoldPct?: number;
+  devWallet?: string;
+  devBalanceRaw?: string;
+  transferTaxPct?: number;
+  /** Share of early flow sitting in the first slot. Unknown stays unknown. */
+  block0SniperPct?: number;
+  honeypot?: 'clean' | 'trap';
+  honeypotEvidence?: string;
+  /** Percent of the first observed dev balance that has been sold. Not a kill unless configured. */
+  devSoldPct?: number;
+  migrationReady?: boolean;
+  copyTradeHits?: number;
 }
 
 export interface FilterFailure {
@@ -138,6 +167,10 @@ export interface OrderIntent {
   score: number | null;
   decimals: number;
   tokenRaw: string | null;
+  /** Sells only. Absent means the whole position. */
+  exitKind?: 'stop' | 'trail' | 'take-profit' | 'timer' | 'dev-sell' | 'flatten';
+  devWallet?: string;
+  devBalanceRaw?: string;
 }
 
 export type RiskDecision =
@@ -202,6 +235,11 @@ export interface Position {
   priceMisses: number;
   /** Last successful mark from a tick. Absent until a price has been seen. */
   lastMarkPriceUsd?: number;
+  /** Amount bought. Partial sells reduce tokenRaw and leave this in place. */
+  entryTokenRaw?: string;
+  devWallet?: string;
+  /** Dev token balance observed at entry. A later drop can arm a dev-sell exit. */
+  devBalanceRaw?: string;
 }
 
 /** A live transaction that has been broadcast and is not in the book yet. */
@@ -221,6 +259,8 @@ export interface PendingConfirmation {
   stopLossPct: number;
   trailingStopPct: number;
   score: number | null;
+  devWallet?: string;
+  devBalanceRaw?: string;
 }
 
 export interface PortfolioState {
@@ -257,5 +297,6 @@ export interface TickSummary {
   confirming: number;
   rejected: number;
   sourceErrorDetails: string[];
+  sourceTimings: Array<{ source: SourceId; ms: number; ok: boolean }>;
   notes: string[];
 }

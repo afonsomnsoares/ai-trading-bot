@@ -1,26 +1,357 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f6f3ec" />
-    <title>AI Trading Bot</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script>
-      window.__DESK__ = null;
-      if (!/[?&]sample=1(?:&|$)/.test(location.search)) {
-        try {
-          var xhr = new XMLHttpRequest();
-          xhr.open('GET', '/api/desk', false);
-          xhr.send();
-          if (xhr.status === 200) window.__DESK__ = JSON.parse(xhr.responseText);
-        } catch (error) {
-          window.__DESK__ = null;
-        }
-      }
-    </script>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<head>
+<meta charset="utf-8">
+<title>Paper Desk – AI Trading Bot Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+:root{--bg:#f6f3ec;--ink:#15130f;--line:#ddd9cf;--card:#fff;--lime:#c6f432;--up:#12673e;--down:#b3261e;--mute:#6b665a;--warn:#8a5a00;--warnbg:#fff3d6;--downbg:#fbe4e1;--upbg:#e3f2e8;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#17150f;--ink:#f1ede2;--line:#3a362b;--card:#221f17;--mute:#a49f90;--up:#5fd28c;--down:#ff8a80;--warnbg:#3a2e10;--warn:#f0c060;--downbg:#40201c;--upbg:#14301f}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#17150f;--ink:#f1ede2;--line:#3a362b;--card:#221f17;--mute:#a49f90;--up:#5fd28c;--down:#ff8a80;--warnbg:#3a2e10;--warn:#f0c060;--downbg:#40201c;--upbg:#14301f}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--bg);z-index:10}
+main{padding:20px clamp(14px,3vw,40px) 48px;display:grid;gap:16px;grid-template-columns:repeat(12,1fr)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;min-width:0}
+h1{font-size:20px;margin:0;font-weight:700;letter-spacing:-.01em}
+h2{font-size:15px;margin:0 0 12px;font-weight:600}
+.mute{color:var(--mute)}.up{color:var(--up)}.down{color:var(--down)}
+button{font:inherit;font-weight:500;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 14px;border-radius:999px;cursor:pointer;min-height:36px}
+button:hover{border-color:var(--ink)}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+button[disabled]{opacity:.4;cursor:not-allowed}
+.btn-kill{background:var(--down);color:#fff;border-color:var(--down)}
+.btn-kill.arm{outline:3px solid var(--downbg);animation:pulse .8s infinite alternate}
+@keyframes pulse{to{box-shadow:0 0 0 6px var(--downbg)}}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{width:28px;height:28px;border-radius:8px;background:var(--lime);display:grid;place-items:center;font-weight:800;color:#15130f}
+.chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-weight:600;font-size:12.5px;border:1px solid var(--line)}
+.chip i{width:8px;height:8px;border-radius:50%;background:currentColor}
+.c-paper{background:var(--upbg);color:var(--up);border-color:transparent}
+.c-live{background:var(--down);color:#fff;border-color:transparent}
+.c-warn{background:var(--warnbg);color:var(--warn);border-color:transparent}
+.c-bad{background:var(--downbg);color:var(--down);border-color:transparent}
+.ctrls{display:flex;gap:8px;flex-wrap:wrap}
+.banner{grid-column:1/-1;border-radius:14px;padding:12px 16px;font-weight:500;display:flex;gap:10px;align-items:center}
+.b-live{background:var(--down);color:#fff}.b-kill{background:var(--downbg);color:var(--down);border:2px solid var(--down)}.b-pause{background:var(--warnbg);color:var(--warn)}.b-src{background:var(--warnbg);color:var(--warn)}
+.span8{grid-column:span 8}.span4{grid-column:span 4}.span12{grid-column:1/-1}.span6{grid-column:span 6}
+@media(max-width:900px){.span8,.span4,.span6{grid-column:1/-1}}
+.kpis{display:flex;flex-wrap:wrap;gap:8px 32px;margin-bottom:10px}
+.kpi b{display:block;font-size:26px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.kpi span{font-size:12.5px;color:var(--mute)}
+.chart{height:200px}.chart svg{width:100%;height:100%;display:block}
+.empty{display:grid;place-items:center;text-align:center;color:var(--mute);border:1px dashed var(--line);border-radius:12px;padding:28px 16px;min-height:120px}
+.six{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.ag{border:1px solid var(--line);border-radius:14px;padding:12px;text-align:center;position:relative;background:transparent;cursor:default;font-weight:400}
+.ph{display:grid;place-items:center;width:96px;height:96px;margin:0 auto 10px;border-radius:50%;background:var(--c)}.ag svg{width:68px;height:68px;overflow:visible}.ag{padding:16px 12px 14px}
+.ag b{display:block;font-weight:600}
+.ag small{display:block;color:var(--mute);font-size:12px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--mute);margin-right:5px}
+.working .dot{background:var(--up)}
+.working svg{animation:bob 1.4s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-3px)}}
+.ag .tip{display:none;position:absolute;z-index:5;left:50%;bottom:calc(100% + 6px);transform:translateX(-50%);width:210px;background:var(--ink);color:var(--bg);padding:8px 10px;border-radius:10px;font-size:12px;text-align:left}
+.ag:hover .tip,.ag:focus-visible .tip{display:block}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;min-width:640px;font-variant-numeric:tabular-nums}
+th{font-weight:500;color:var(--mute);text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);font-size:12.5px}
+td{padding:10px;border-bottom:1px solid var(--line)}
+tr:last-child td{border:0}
+tr.risk td{background:var(--downbg)}tr.nop td{background:var(--warnbg)}
+td small{display:block;color:var(--mute);font-size:12px}
+.tag{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
+.j{list-style:none;margin:0;padding:0}
+.j li{border-bottom:1px solid var(--line)}.j li:last-child{border:0}
+.j summary{display:flex;gap:10px;align-items:baseline;padding:9px 0;cursor:pointer;list-style:none}
+.j summary::-webkit-details-marker{display:none}
+.j time{color:var(--mute);font-size:12px;width:44px;flex:none;font-variant-numeric:tabular-nums}
+.j .ty{flex:none;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;min-width:74px;text-align:center}
+.t-find{background:var(--lime);color:#15130f}.t-kill{background:var(--downbg);color:var(--down)}.t-score{background:var(--warnbg);color:var(--warn)}.t-ok{background:var(--upbg);color:var(--up)}.t-fill{background:var(--ink);color:var(--bg)}
+.j .d{padding:0 0 10px 126px;color:var(--mute);font-size:13px}
+@media(max-width:600px){.j .d{padding-left:0}}
+.src{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.src:last-of-type{border:0}
+.bar{display:grid;grid-template-columns:130px 1fr 42px;gap:10px;align-items:center;margin:8px 0;font-size:13px}
+.bar div{height:8px;border-radius:4px;background:var(--line);overflow:hidden}.bar div i{display:block;height:100%;background:var(--ink)}
+.demo{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:var(--mute);font-size:12.5px}
+.demo button{padding:3px 10px;min-height:28px;font-size:12.5px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+(function(){
+var SAMPLE = /[?&]sample=1(?:&|$)/.test(location.search);
+var S={mode:'paper',run:'running',kill:false,feed:SAMPLE,armed:false,dex:'ok',rpc:'ok',open:null};
+var killReason='';
+var series=[10,10.02,9.98,10.05,10.11,10.07,10.15,10.1,10.22,10.18,10.12,10.2,10.31,10.27,10.35,10.3,10.41,10.38,10.33,10.4,10.46,10.42,10.51,10.47,10.55,10.52,10.6,10.56,10.49,10.54,10.62,10.58,10.66,10.7,10.64,10.69];
+var pos=[
+{m:'7xKq…pump',n:'$WIFHAT',sz:0.8,e:0.000412,c:0.000531,age:'42m',st:'Trail 12% active',s:'ok'},
+{m:'Dg3b…pump',n:'$MOONCAT',sz:0.5,e:0.00021,c:0.000187,age:'1h 18m',st:'Stop 0.000178 · 5% away',s:'risk'},
+{m:'9Rt2…ray',n:'',sz:0.6,e:0.0034,c:null,age:'6m',st:'Stop pending',s:'nop'}];
+var jr=[
+['2m','find','Candidate found','Pump.fun · $WIFHAT 7xKq…pump','Liquidity 38 SOL, 212 holders, top-10 hold 24%. Passed to Filter.'],
+['3m','kill','Killed: mint authority','Filter · 5Pz1…ray','Mint authority not revoked. Rejected before analysis.'],
+['5m','score','Analyst score 71/100','Analyst · $WIFHAT','Momentum strong, holder spread fair, social volume rising. Above threshold of 65.'],
+['5m','ok','Risk approved','Risk · $WIFHAT 0.8 SOL','Within 10% single-position cap. Total exposure 3.1 of 10 SOL.'],
+['5m','fill','Paper fill','Executor · $WIFHAT','Bought 0.8 SOL at 0.000412. Simulated slippage 0.9%.'],
+['19m','kill','Killed: LP not locked','Filter · Hc8e…pump','LP 4% locked, minimum is 80%.'],
+['31m','score','Analyst score 42/100','Analyst · 2Lm9…pump','Below threshold of 65. Not sent to Risk.'],
+['58m','fill','Paper stop hit','Executor · $RUGDOG','Sold at 0.000090, −14.2%. Realized −0.07 SOL.']];
+var kills=[['Mint authority',23],['LP not locked',17],['Low score',14],['Top-10 holders',9],['Low liquidity',6]];
+var tints=['rgba(123,92,214,.25)','rgba(240,138,60,.28)','rgba(240,167,176,.38)','rgba(198,244,50,.35)','rgba(255,210,63,.35)','rgba(63,143,122,.28)'];
+var names=['Bird','Crab','Owl','Horned guard','Hare','Snail'];
+var roles=['Watches new mints','Applies the hard kills','Scores what survived the filter','The only stage that can approve a buy','Fills and watches stops','Writes the journal'];
+var agentOrder=['scout','filter','analyst','risk','executor','logger'];
+var book={equity:null,realized:null,unrealized:null,series:[],positions:[],journal:[],kills:[],sources:[],pending:null,onKill:'freeze',agents:[]};
+function creature(i){
+var K='#15130f',e=function(x,y,r){return `<circle cx='${x}' cy='${y}' r='${r}' fill='#fff'/><circle cx='${x+.5}' cy='${y}' r='${r*.5}' fill='${K}'/>`};
+var pts=[];for(var k=0;k<16;k++){var a=k*Math.PI/8,r=k%2?15:23;pts.push((32+r*Math.cos(a)).toFixed(1)+','+(36+r*Math.sin(a)).toFixed(1))}
+var wing=`<path d='M20 30Q6 12 1 28Q7 27 8 35Q13 30 16 38Q19 35 21 33Z' fill='#7b5cd6'/>`;
+var d=[
+`${wing}<g transform='translate(64 0) scale(-1 1)'>${wing}</g><path d='M24 42Q21 52 26 59M32 43V60M40 42Q43 52 38 59' stroke='#7b5cd6' stroke-width='3' fill='none' stroke-linecap='round'/><circle cx='32' cy='29' r='14' fill='#fff'/><path d='M19 25l5 2M20 35l5-2M45 25l-5 2M44 36l-5-3' stroke='#e8806a' stroke-width='1.3' stroke-linecap='round'/><circle cx='32' cy='29' r='8' fill='#3fb8c9'/><circle cx='32' cy='29' r='4' fill='${K}'/><circle cx='34' cy='27' r='1.6' fill='#fff'/>`,
+`<path d='M17 20l4-9 5 8M38 19l5-8 4 9' fill='#c9591f'/><circle cx='32' cy='34' r='22' fill='#f08a3c'/><ellipse cx='32' cy='43' rx='16' ry='11' fill='#4a1d1d'/><ellipse cx='32' cy='49' rx='7' ry='3.5' fill='#e8806a'/><path d='M17 37L20.5 46L24 37L27.5 46L31 37L34.5 46L38 37L41.5 46L45 37L47 37Z' fill='#fff'/><path d='M22 50L24 45L26 50M38 50L40 45L42 50' fill='#fff'/>${e(23,25,5)}${e(41,25,5)}<path d='M16 18l12 6M48 18l-12 6' stroke='${K}' stroke-width='3' stroke-linecap='round'/>`,
+`<path d='M32 42Q27 52 35 60' stroke='#d9757f' stroke-width='5' fill='none' stroke-linecap='round'/><path d='M12 30a9 9 0 0 1 8-14a10 10 0 0 1 16-5a10 10 0 0 1 14 7a9 9 0 0 1 3 13a9 9 0 0 1-8 10a10 10 0 0 1-14 2a10 10 0 0 1-14-3a8 8 0 0 1-5-10Z' fill='#f0a7b0'/><path d='M22 14q4 6 0 12M40 12q-3 6 1 11M28 38q5-4 10 0' stroke='#d9757f' stroke-width='1.6' fill='none' stroke-linecap='round'/>${e(21,26,5)}${e(33,20,6.5)}${e(45,27,4.5)}${e(31,33,3.5)}`,
+`<path d='M32 0L25 18h14z' fill='#c6f432'/><path d='M8 62V52Q8 46 15 46h34q7 0 7 6v10z' fill='#3a362b'/><rect x='14' y='16' width='36' height='32' rx='9' fill='#4b463a'/><circle cx='32' cy='32' r='10' fill='#fff'/><circle cx='32' cy='32' r='5.5' fill='#c6f432'/><circle cx='32' cy='32' r='2.5' fill='${K}'/><path d='M17 22l30 7' stroke='${K}' stroke-width='4' stroke-linecap='round'/><path d='M22 43h20M26 40v6M32 40v6M38 40v6' stroke='#a49f90' stroke-width='1.6' stroke-linecap='round'/><path d='M44 18l-4 6' stroke='#a49f90' stroke-width='1.4'/>`,
+`<path d='M14 40l-9 8M50 40l9 8' stroke='#e0a800' stroke-width='4' stroke-linecap='round'/><polygon points='${pts.join(' ')}' fill='#ffd23f'/><path d='M20 29l9 4M44 29l-9 4' stroke='${K}' stroke-width='3.5' stroke-linecap='round'/><circle cx='26' cy='33' r='2.2' fill='${K}'/><circle cx='38' cy='33' r='2.2' fill='${K}'/><path d='M20 41Q32 56 44 41Z' fill='${K}'/><path d='M24 42l2 4 2-4M30 43l2 5 2-5M36 42l2 4 2-4' fill='#fff'/>`,
+`<path d='M50 32Q62 22 58 6Q50 12 49 26Z' fill='#f2b84b'/><path d='M22 52v8M42 52v8' stroke='${K}' stroke-width='3.5' stroke-linecap='round'/><rect x='12' y='12' width='40' height='42' rx='5' fill='#3f8f7a'/><rect x='14' y='46' width='36' height='8' rx='2' fill='#f3ead0'/><path d='M14 49h36M14 52h36' stroke='#d8cba6' stroke-width='1'/>${e(25,26,6)}${e(40,26,6)}<path d='M22 35Q32 46 42 35Z' fill='${K}'/><path d='M24 36l2 4 2-4M36 36l2 4 2-4' fill='#fff'/><path d='M30 40v13l3-3 3 3V40z' fill='#d9444a'/>`
+];
+return `<svg viewBox='0 0 64 64' aria-hidden='true'>${d[i]}</svg>`}
+function pct(a,b){return (a-b)/b*100}
+function esc(value){return String(value==null?'':value).replace(/[&<>"']/g,function(ch){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]})}
+function chart(){
+if(!S.feed)return '<div class="empty chart"><div><b>Equity data not available</b><br>The feed is offline, so no equity curve is shown. Nothing is estimated.</div></div>';
+var W=700,H=200,mn=Math.min.apply(null,series)-.1,mx=Math.max.apply(null,series)+.1,p=series.map(function(v,i){return [i/(series.length-1)*W,H-(v-mn)/(mx-mn)*(H-16)-8]});
+var l=p.map(function(a,i){return (i?'L':'M')+a[0].toFixed(1)+' '+a[1].toFixed(1)}).join(' ');
+var y10=H-(10-mn)/(mx-mn)*(H-16)-8;
+return '<div class="chart"><svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" role="img" aria-label="Equity from 10 to 10.69 SOL"><path d="'+l+' L'+W+' '+H+' L0 '+H+'Z" fill="#c6f432" fill-opacity=".35"/><line x1="0" x2="'+W+'" y1="'+y10+'" y2="'+y10+'" stroke="#15130f" stroke-opacity=".3" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/><path d="'+l+'" fill="none" stroke="#15130f" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div><div class="mute" style="font-size:12px;margin-top:4px">Dashed line: starting capital, 10 SOL</div>'}
+function headerHtml(){
+var live=S.mode==='live',h='';
+var runLbl=S.kill?'Kill active':S.run==='paused'?'Paused':'Running';
+var runCls=S.kill?'c-bad':S.run==='paused'?'c-warn':'';
+var srcBad=SAMPLE?(S.dex!=='ok'||S.rpc!=='ok'):book.sources.some(function(row){return !row.ok});
+var conn=!S.feed?['Offline','c-bad']:srcBad?['Sources degraded','c-warn']:['Online',''];
+h+='<header><div class="brand"><div class="logo">P</div><h1>Paper Desk</h1><span class="chip '+(live?'c-live':'c-paper')+'" title="Trading mode">'+(live?'LIVE · real funds':'PAPER · simulated')+'</span></div>';
+h+='<div class="chips"><span class="chip '+runCls+'"><i></i>'+runLbl+'</span><span class="chip '+conn[1]+'"><i></i>'+conn[0]+'</span></div>';
+h+='<div class="ctrls"><button data-a="pause"'+(S.kill||S.run==='paused'?' disabled':'')+'>Pause</button><button data-a="resume"'+(S.kill||S.run==='running'?' disabled':'')+'>Resume</button>'+(S.kill?'<button data-a="reset">Reset kill</button>':'<button class="btn-kill'+(S.armed?' arm':'')+'" data-a="kill">'+(S.armed?'Confirm kill':'Kill')+'</button>')+'</div></header>';
+if(live)h+='<div class="banner b-live" role="alert"><b>LIVE MODE.</b> Orders use real funds. Check the numbers below before you resume.</div>';
+if(S.kill)h+='<div class="banner b-kill" role="alert"><b>Kill is active.</b> All buying stopped. '+(SAMPLE?killReason:killPolicy())+' The kill file stays in place until you reset it.</div>';
+else if(S.run==='paused')h+='<div class="banner b-pause"><b>Paused.</b> New buys are blocked. Stops and trailing exits keep running.</div>';
+if(srcBad&&S.feed)h+='<div class="banner b-src">Some data sources are failing. The desk keeps running on the others, so check Health.</div>';
+return h}
+function killPolicy(){
+if(book.onKill==='flatten')return 'Marked positions are sent as full sells.';
+if(book.onKill==='stops')return 'Stops still run.';
+return 'Buys and stops are halted, and open positions stay open.'}
+function renderSample(){
+var h=headerHtml();
+var eq=10.69;
+h+='<section class="card span8"><h2>Equity</h2>'+(S.feed?'<div class="kpis"><div class="kpi"><b>'+eq.toFixed(2)+' SOL</b><span>Book value</span></div><div class="kpi"><b class="up">+0.52 SOL</b><span>Realized PnL</span></div><div class="kpi"><b class="up">+0.17 SOL</b><span>Unrealized PnL</span></div><div class="kpi"><b>10 SOL</b><span>Starting capital</span></div></div>':'')+chart()+'</section>';
+h+='<section class="card span4"><h2>System health</h2>';
+var src=[['DexScreener',S.dex],['Pump.fun','ok'],['Raydium','ok'],['GeckoTerminal','slow'],['RPC',S.rpc]];
+src.forEach(function(s){var st=!S.feed?'unknown':s[1];var c=st==='ok'?'c-paper':st==='slow'?'c-warn':st==='unknown'?'':'c-bad';var t=st==='ok'?'OK':st==='slow'?'Slow':st==='unknown'?'Unknown':'Failing';h+='<div class="src"><span>'+s[0]+'</span><span class="chip '+c+'">'+t+'</span></div>'});
+h+='<div class="src"><span>Open positions</span><b>3</b></div><div class="src"><span>Pending transactions</span><b>'+(S.feed?'1':'Unknown')+'</b></div>';
+h+='<p class="mute" style="font-size:12.5px;margin:10px 0 0">Last RPC error: '+(S.rpc!=='ok'?'timeout after 8s, just now':'429 rate limit, 14m ago')+'</p></section>';
+h+='<section class="card span12"><h2>The Six</h2><div class="six">';
+var ag=[['Scout','Watching Pump.fun & Raydium','Found $WIFHAT 2m ago',1],['Filter','Screening 3 candidates','Killed 5Pz1…ray: mint authority',1],['Analyst','Idle','Scored $WIFHAT 71/100',0],['Risk','Always on guard','Approved $WIFHAT 0.8 SOL',0],['Executor','Monitoring 3 stops','Paper fill $WIFHAT 5m ago',1],['Logger','Writing journal','8 entries in the last hour',1]];
+ag.forEach(function(a,i){var w=a[3]&&!S.kill&&S.run==='running'&&S.feed;var state=i===3?'Always on guard':w?'Working':S.kill?'Stopped':'Idle';h+='<button class="ag '+(w?'working':'')+'" aria-label="'+a[0]+', '+names[i]+', '+state+'"><span class="ph" style="--c:'+tints[i]+'">'+creature(i)+'</span><b>'+a[0]+'</b><small><span class="dot"></span>'+state+'</small><small>'+a[2]+'</small><span class="tip"><b>'+a[0]+'</b><br>Last decision: '+a[2]+'.<br>'+a[1]+'.</span></button>'});
+h+='</div></section>';
+h+='<section class="card span12"><h2>Open positions</h2>';
+if(!S.feed)h+='<div class="empty">Live prices are unavailable. Entry data is kept, current prices and PnL show as unknown.</div>';
+h+='<div class="scroll"><table><thead><tr><th>Token</th><th>Size</th><th>Entry</th><th>Current</th><th>PnL</th><th>Stop / trail</th><th>Open</th></tr></thead><tbody>';
+pos.forEach(function(p){var c=S.feed?p.c:null;var pn=c==null?null:pct(c,p.e);h+='<tr class="'+(c==null?'nop':p.s==='risk'?'risk':'')+'"><td><b>'+(p.n||'Unnamed token')+'</b><small>'+p.m+'</small></td><td>'+p.sz+' SOL</td><td>'+p.e+'</td><td>'+(c==null?'<span class="tag">No price</span>':c)+'</td><td>'+(pn==null?'<span class="mute">Unknown</span>':'<b class="'+(pn>=0?'up':'down')+'">'+(pn>=0?'+':'')+pn.toFixed(1)+'%</b>')+'</td><td>'+p.st+(p.s==='risk'&&c!=null?' <span class="tag down">Near stop</span>':'')+'</td><td>'+p.age+'</td></tr>'});
+h+='</tbody></table></div></section>';
+h+='<section class="card span8"><h2>Activity</h2><ul class="j">';
+jr.forEach(function(r,i){h+='<li><details'+(S.open===i?' open':'')+' data-i="'+i+'"><summary><time>'+r[0]+'</time><span class="ty t-'+r[1]+'">'+({find:'Found',kill:'Killed',score:'Score',ok:'Approved',fill:'Fill'})[r[1]]+'</span><span><b>'+r[2]+'</b> <span class="mute">'+r[3]+'</span></span></summary><div class="d">'+r[4]+'</div></details></li>'});
+h+='</ul></section>';
+h+='<section class="card span4"><h2>Kills in the last 24h</h2>';
+kills.forEach(function(k){h+='<div class="bar"><span>'+k[0]+'</span><div><i style="width:'+k[1]/23*100+'%"></i></div><b>'+k[1]+'</b></div>'});
+h+='<p class="mute" style="font-size:12.5px;margin:10px 0 0">Mint authority and LP checks remove most candidates before the Analyst sees them.</p></section>';
+h+='<div class="demo">Demo state: <button data-d="mode">Switch to '+(S.mode==='live'?'paper':'live')+'</button><button data-d="feed">Feed '+(S.feed?'offline':'online')+'</button><button data-d="src">'+(S.dex!=='ok'||S.rpc!=='ok'?'Fix':'Break')+' sources</button><span>Sample data only. Buttons here simulate states.</span></div>';
+paint(h)}
+function solAmt(value, signed){
+if(value==null||!isFinite(value))return 'Unknown';
+var body=Math.abs(value).toFixed(2)+' SOL';
+if(!signed||value===0)return (value<0?'−':'')+ (signed&&value>0?'+':'') + (value<0?body:body);
+if(value>0)return '+'+body;
+return '−'+body}
+function tone(value){return value>0?'up':value<0?'down':''}
+function liveChart(){
+if(!S.feed)return '<div class="empty chart"><div><b>Equity data not available</b><br>The feed is offline, so no equity curve is shown. Nothing is estimated.</div></div>';
+if(book.series.length<2)return '<div class="empty chart"><div><b>Equity curve not available</b><br>The book has no marked history yet. Nothing is estimated.</div></div>';
+var W=700,H=200,mn=Math.min.apply(null,book.series),mx=Math.max.apply(null,book.series);
+if(mn===mx){mn-=0.05;mx+=0.05}
+else {var pad=(mx-mn)*0.12;mn-=pad;mx+=pad}
+var p=book.series.map(function(v,i){return [i/(book.series.length-1)*W,H-(v-mn)/(mx-mn)*(H-16)-8]});
+var l=p.map(function(a,i){return (i?'L':'M')+a[0].toFixed(1)+' '+a[1].toFixed(1)}).join(' ');
+var label='Equity'+(book.equity==null?'':' at '+book.equity.toFixed(2)+' SOL');
+return '<div class="chart"><svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" role="img" aria-label="'+esc(label)+'"><path d="'+l+' L'+W+' '+H+' L0 '+H+'Z" fill="#c6f432" fill-opacity=".35"/><path d="'+l+'" fill="none" stroke="#15130f" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div><div class="mute" style="font-size:12px;margin-top:4px">Marked equity from the journal. Starting capital is not estimated.</div>'}
+function sourceLabel(name){
+var key=String(name||'').toLowerCase();
+var labels={dexscreener:'DexScreener',pumpfun:'Pump.fun',pump:'Pump.fun',raydium:'Raydium',geckoterminal:'GeckoTerminal',gecko:'GeckoTerminal',rpc:'RPC',pumpstream:'Pump stream',scout:'Scout'};
+return labels[key]||name||'Source'}
+function ruleLabel(rule){
+var labels={mint_authority_revoked:'Mint authority',freeze_authority_revoked:'Freeze authority',lp_burned_or_locked:'LP not locked',max_top10_holders:'Top-10 holders',max_bundle_pct:'Bundle',min_liquidity:'Low liquidity',min_volume:'Low volume',token_age:'Token age',honeypot:'Honeypot',dev_sold:'Dev sold',denylist:'Denylist'};
+return labels[rule]||String(rule||'Rule').replace(/_/g,' ')}
+function brief(text){
+var cut=String(text||'Unknown').replace(/\s+/g,' ').split('{')[0].trim();
+if(cut.length>110)cut=cut.slice(0,107)+'…';
+return cut||'Unknown'}
+function rel(iso){
+var then=Date.parse(iso);
+if(!isFinite(then))return '—';
+var seconds=Math.max(0,Math.round((Date.now()-then)/1000));
+if(seconds<10)return 'now';
+if(seconds<60)return seconds+'s';
+var minutes=Math.round(seconds/60);
+if(minutes<60)return minutes+'m';
+var hours=Math.round(minutes/60);
+if(hours<24)return hours+'h';
+return Math.round(hours/24)+'d'}
+function shortMint(mint){
+if(!mint)return '';
+if(mint.length<=12)return mint;
+return mint.slice(0,4)+'…'+mint.slice(-4)}
+function priceText(value){
+if(!isFinite(value))return 'Unknown';
+if(value>=1)return value.toFixed(2);
+if(value>=0.01)return value.toFixed(4);
+return value.toFixed(6)}
+function renderLive(){
+var h=headerHtml();
+h+='<section class="card span8"><h2>Equity</h2>';
+if(S.feed){
+h+='<div class="kpis"><div class="kpi"><b>'+(book.equity==null?'Unknown':book.equity.toFixed(2)+' SOL')+'</b><span>Book value</span></div>';
+h+='<div class="kpi"><b class="'+tone(book.realized)+'">'+solAmt(book.realized,true)+'</b><span>Realized PnL</span></div>';
+h+='<div class="kpi"><b class="'+tone(book.unrealized)+'">'+solAmt(book.unrealized,true)+'</b><span>Unrealized PnL</span></div>';
+h+='<div class="kpi"><b>Unknown</b><span>Starting capital</span></div></div>';
+}
+h+=liveChart()+'</section>';
+h+='<section class="card span4"><h2>System health</h2>';
+var rows=S.feed?book.sources:[{source:'DexScreener',ok:null},{source:'Pump.fun',ok:null},{source:'Raydium',ok:null},{source:'GeckoTerminal',ok:null},{source:'RPC',ok:null}];
+if(S.feed&&rows.length===0)h+='<div class="src"><span>Sources</span><span class="chip">Unknown</span></div>';
+rows.forEach(function(row){
+var st=!S.feed||row.ok==null?'unknown':row.ok?'ok':'down';
+var c=st==='ok'?'c-paper':st==='down'?'c-bad':'';
+var t=st==='ok'?'OK':st==='down'?'Failing':'Unknown';
+h+='<div class="src"><span>'+esc(S.feed?sourceLabel(row.source):row.source)+'</span><span class="chip '+c+'">'+t+'</span></div>';
+});
+h+='<div class="src"><span>Open positions</span><b>'+(S.feed?book.positions.length:'Unknown')+'</b></div>';
+h+='<div class="src"><span>Pending transactions</span><b>'+(S.feed?book.pending:'Unknown')+'</b></div>';
+var rpc=book.sources.filter(function(row){return String(row.source).toLowerCase()==='rpc'})[0];
+var rpcFull=!S.feed?'Unknown':rpc&&!rpc.ok?rpc.detail:rpc?'No RPC error reported.':'Unknown';
+h+='<p class="mute" style="font-size:12.5px;margin:10px 0 0" title="'+esc(rpcFull)+'">Last RPC error: '+esc(brief(rpcFull))+'</p></section>';
+h+='<section class="card span12"><h2>The Six</h2><div class="six">';
+agentOrder.forEach(function(id,i){
+var agent=book.agents.filter(function(item){return item.id===id})[0]||{name:id,state:'idle',lastAction:'Waiting for the desk'};
+var label=agent.name||id.charAt(0).toUpperCase()+id.slice(1);
+var hot=i!==3&&agent.state==='working'&&!S.kill&&S.run==='running'&&S.feed;
+var state=i===3?'Always on guard':hot?'Working':S.kill?'Stopped':'Idle';
+var decision=agent.lastAction||'Waiting for the desk';
+h+='<button class="ag '+(hot?'working':'')+'" aria-label="'+esc(label)+', '+names[i]+', '+state+'"><span class="ph" style="--c:'+tints[i]+'">'+creature(i)+'</span><b>'+esc(label)+'</b><small><span class="dot"></span>'+state+'</small><small>'+esc(decision)+'</small><span class="tip"><b>'+esc(label)+'</b><br>Last decision: '+esc(decision)+'.<br>'+roles[i]+'.</span></button>';
+});
+h+='</div></section>';
+h+='<section class="card span12"><h2>Open positions</h2>';
+if(!S.feed)h+='<div class="empty">Live prices are unavailable. Entry data is kept, current prices and PnL show as unknown.</div>';
+h+='<div class="scroll"><table><thead><tr><th>Token</th><th>Size</th><th>Entry</th><th>Current</th><th>PnL</th><th>Stop / trail</th><th>Open</th></tr></thead><tbody>';
+if(book.positions.length===0)h+='<tr><td colspan="7" class="mute" style="text-align:center;padding:28px 10px">No open positions</td></tr>';
+book.positions.forEach(function(p){
+var priced=S.feed&&p.pnlPct!=null&&isFinite(p.entryPriceUsd);
+var current=priced?p.entryPriceUsd*(1+p.pnlPct/100):null;
+var near=priced&&p.stopLossPct>0&&p.pnlPct<0&&p.pnlPct<=-p.stopLossPct+5;
+var stop=isFinite(p.stopLossPct)?'Stop −'+Math.round(p.stopLossPct)+'%':'Stop unknown';
+if(priced){
+var gap=p.pnlPct+p.stopLossPct;
+stop+=gap<0?' · past stop':' · '+Math.max(0,gap).toFixed(0)+'% away';
+}
+h+='<tr class="'+(current==null?'nop':near?'risk':'')+'"><td><b>'+esc(p.symbol?(/\$/.test(p.symbol)?p.symbol:'$'+p.symbol):'Unnamed token')+'</b><small>'+esc(shortMint(p.mint))+'</small></td><td>'+esc(p.sizeSol)+' SOL</td><td>'+priceText(p.entryPriceUsd)+'</td><td>'+(current==null?'<span class="tag">No price</span>':priceText(current))+'</td><td>'+(current==null||p.pnlPct==null?'<span class="mute">Unknown</span>':'<b class="'+(p.pnlPct>=0?'up':'down')+'">'+(p.pnlPct>=0?'+':'')+p.pnlPct.toFixed(1)+'%</b>')+'</td><td>'+esc(stop)+(near?' <span class="tag down">Near stop</span>':'')+'</td><td>Unknown</td></tr>';
+});
+h+='</tbody></table></div></section>';
+h+='<section class="card span8"><h2>Activity</h2><ul class="j">';
+if(book.journal.length===0)h+='<li><div class="d" style="padding:12px 0">No decisions yet.</div></li>';
+book.journal.forEach(function(row){
+h+='<li><details'+(S.open===row.id?' open':'')+' data-i="'+esc(row.id)+'"><summary><time>'+esc(row.time)+'</time><span class="ty t-'+row.type+'">'+row.pill+'</span><span><b>'+esc(row.title)+'</b> <span class="mute">'+esc(row.sub)+'</span></span></summary><div class="d">'+esc(row.detail)+'</div></details></li>';
+});
+h+='</ul></section>';
+h+='<section class="card span4"><h2>Kills recorded</h2>';
+if(book.kills.length===0)h+='<p class="mute">No kills recorded yet.</p>';
+var maxKill=book.kills.reduce(function(best,row){return Math.max(best,row[1])},1);
+book.kills.forEach(function(row){h+='<div class="bar"><span>'+esc(row[0])+'</span><div><i style="width:'+(row[1]/maxKill*100)+'%"></i></div><b>'+row[1]+'</b></div>'});
+h+='<p class="mute" style="font-size:12.5px;margin:10px 0 0">Mint authority and LP checks remove most candidates before the Analyst sees them.</p></section>';
+paint(h)}
+function paint(h){var y=window.scrollY;document.getElementById('app').innerHTML=h;window.scrollTo(0,y)}
+function render(){if(SAMPLE)renderSample();else renderLive()}
+function journalType(event){
+if(event.kind==='traded')return ['fill','Fill'];
+if(event.kind==='scored'&&/approved/i.test(event.detail||''))return ['ok','Approved'];
+if(event.kind==='scored')return ['score','Score'];
+if(event.kind==='skipped'&&event.title==='Scout')return ['find','Found'];
+return ['kill','Killed']}
+function applyDesk(desk){
+S.mode=desk.mode==='live'?'live':'paper';
+S.kill=desk.control==='killed';
+S.run=desk.control==='paused'?'paused':'running';
+S.feed=true;
+book.onKill=desk.onKill||'freeze';
+book.equity=typeof desk.equitySol==='number'?desk.equitySol:null;
+var closed=Array.isArray(desk.closed)?desk.closed:[];
+book.realized=closed.every(function(trade){return typeof trade.pnlSol==='number'})?closed.reduce(function(sum,trade){return sum+trade.pnlSol},0):null;
+var positions=Array.isArray(desk.positions)?desk.positions:[];
+book.unrealized=positions.length===0?0:positions.every(function(row){return typeof row.pnlSol==='number'})?positions.reduce(function(sum,row){return sum+row.pnlSol},0):null;
+book.series=(Array.isArray(desk.equityHistory)?desk.equityHistory:[]).map(function(point){return point.equitySol}).filter(function(value){return typeof value==='number'&&isFinite(value)});
+book.positions=positions;
+book.pending=Array.isArray(desk.pending)?desk.pending.length:0;
+book.sources=Array.isArray(desk.sourceHealth)?desk.sourceHealth:[];
+book.agents=Array.isArray(desk.agents)?desk.agents:[];
+book.kills=(Array.isArray(desk.killSummary)?desk.killSummary:[]).map(function(row){return [ruleLabel(row.rule),row.count]});
+book.journal=(Array.isArray(desk.events)?desk.events:[]).filter(function(event){return !(event.kind==='skipped'&&event.title==='Scout')}).map(function(event){
+var kind=journalType(event);
+var who=event.kind==='filtered'?'Filter':event.kind==='traded'?'Executor':/approved/i.test(event.detail||'')?'Risk':'Analyst';
+var token=!event.title||event.title==='Unknown'?'Unnamed token':event.title;
+var detail=event.detail||'No reason was recorded.';
+var headline=detail.split('.')[0];
+if(headline.length>80)headline=headline.slice(0,77)+'…';
+return {id:String(event.id),time:rel(event.at),type:kind[0],pill:kind[1],title:headline,sub:who+' · '+token,detail:detail};
+});
+render()}
+function postControl(action){
+fetch('/api/control',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:action})})
+.then(function(response){if(!response.ok)throw new Error('control');return response.json()})
+.then(applyDesk)
+.catch(function(){S.feed=false;render()})}
+var armTimer;
+if(!SAMPLE){
+fetch('/api/desk').then(function(response){if(!response.ok)throw new Error('desk');return response.json()}).then(applyDesk).catch(function(){S.feed=false;render()});
+var source=new EventSource('/api/events');
+source.onmessage=function(event){try{applyDesk(JSON.parse(event.data))}catch(error){}};
+source.onerror=function(){if(source.readyState===EventSource.CLOSED){S.feed=false;render()}};
+}
+document.addEventListener('click',function(e){
+var b=e.target.closest('button');if(!b||b.disabled)return;var a=b.dataset.a,d=b.dataset.d;
+if(SAMPLE){
+if(a==='pause')S.run='paused';
+if(a==='resume')S.run='running';
+if(a==='kill'){if(!S.armed){S.armed=true;clearTimeout(armTimer);armTimer=setTimeout(function(){S.armed=false;render()},4000)}else{S.armed=false;S.kill=true;killReason='Triggered from the dashboard.'}}
+if(a==='reset'){S.kill=false;S.run='paused'}
+if(d==='mode')S.mode=S.mode==='live'?'paper':'live';
+if(d==='feed')S.feed=!S.feed;
+if(d==='src'){var bad=S.dex==='ok';S.dex=bad?'down':'ok';S.rpc=bad?'down':'ok'}
+if(a||d)render();
+return}
+if(a==='pause')postControl('pause');
+if(a==='resume')postControl('resume');
+if(a==='reset')postControl('reset-kill');
+if(a==='kill'){if(!S.armed){S.armed=true;clearTimeout(armTimer);armTimer=setTimeout(function(){S.armed=false;render()},4000);render()}else{S.armed=false;postControl('kill')}}
+});
+document.addEventListener('toggle',function(e){var el=e.target;if(el.tagName==='DETAILS'){S.open=el.open?(SAMPLE?+el.dataset.i:el.dataset.i):null}},true);
+render();
+})();
+</script>
+</body>
 </html>

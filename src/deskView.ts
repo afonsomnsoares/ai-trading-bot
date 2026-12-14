@@ -83,6 +83,8 @@ export interface DeskSnapshot {
   killSummary: KillCount[];
   sourceHealth: SourceHealth[];
   pending: PendingRow[];
+  profile: 'conservative' | 'balanced' | 'early';
+  onKill: 'freeze' | 'stops' | 'flatten';
   updatedAt: string;
 }
 
@@ -109,6 +111,9 @@ export function buildDeskSnapshot(input: {
   portfolio: PortfolioState | null;
   journal: string;
   now: number;
+  profile?: 'conservative' | 'balanced' | 'early';
+  onKill?: 'freeze' | 'stops' | 'flatten';
+  sourceDegradedMs?: number;
 }): DeskSnapshot {
   const lines = parseJournal(input.journal);
   const symbols = collectSymbols(lines);
@@ -136,8 +141,10 @@ export function buildDeskSnapshot(input: {
     closed: closed.slice(-8).reverse(),
     metrics: metricsOf(closed, lines, positions, equity?.equity ?? null, input.now),
     killSummary: killSummary(lines),
-    sourceHealth: sourceHealth(lines),
+    sourceHealth: sourceHealth(lines, input.now, input.sourceDegradedMs ?? 120_000),
     pending: pendingRows(input.portfolio, symbols),
+    profile: input.profile ?? 'conservative',
+    onKill: input.onKill ?? 'freeze',
     updatedAt: new Date(input.now).toISOString(),
   };
 }
@@ -435,15 +442,17 @@ function killSummary(lines: JournalLine[]): KillCount[] {
     .slice(0, 6);
 }
 
-function sourceHealth(lines: JournalLine[]): SourceHealth[] {
+function sourceHealth(lines: JournalLine[], now: number, degradedMs: number): SourceHealth[] {
   const health = [...lines].reverse().find((line) => line.type === 'health');
-  const scout = [...lines].reverse().find((line) => line.type === 'scout');
+  const scouts = lines.filter((line) => line.type === 'scout');
+  const scout = scouts.at(-1);
   const rows: SourceHealth[] = [];
   const rpc = health ? text(health.payload?.rpc) : undefined;
   if (health) {
     rows.push({ source: 'rpc', ok: !rpc, detail: rpc ?? 'No RPC error on the last health line.' });
   }
   const errors = Array.isArray(scout?.payload?.errors) ? scout.payload.errors : [];
+  const timings = Array.isArray(scout?.payload?.timings) ? scout.payload.timings : [];
   if (!scout) return rows;
   if (errors.length === 0) {
     rows.push({ source: 'scout', ok: true, detail: 'Last scout reported no source errors.' });
@@ -451,13 +460,31 @@ function sourceHealth(lines: JournalLine[]): SourceHealth[] {
   }
   for (const error of errors) {
     const item = record(error);
+    const source = text(item?.source) ?? 'source';
+    const timing = timings.find((row) => text(record(row)?.source) === source);
+    const ms = typeof record(timing)?.ms === 'number' ? ` ${record(timing)?.ms}ms.` : '';
+    const since = failingSince(scouts, source);
+    const elapsed = since ? now - Date.parse(since) : 0;
+    const degraded = Number.isFinite(elapsed) && elapsed >= degradedMs ? ` Degraded for ${Math.max(1, Math.round(elapsed / 60_000))} min.` : '';
     rows.push({
-      source: text(item?.source) ?? 'source',
+      source,
       ok: false,
-      detail: text(item?.message) ?? 'source failed',
+      detail: `${text(item?.message) ?? 'source failed'}.${ms}${degraded}`.replace('..', '.'),
     });
   }
   return rows;
+}
+
+function failingSince(scouts: JournalLine[], source: string): string | undefined {
+  let since: string | undefined;
+  for (let index = scouts.length - 1; index >= 0; index -= 1) {
+    const line = scouts[index];
+    const errors = Array.isArray(line?.payload?.errors) ? line.payload.errors : [];
+    const hit = errors.some((error) => text(record(error)?.source) === source);
+    if (!hit) break;
+    since = line?.at ?? since;
+  }
+  return since;
 }
 
 function pendingRows(portfolio: PortfolioState | null, symbols: Map<string, string>): PendingRow[] {

@@ -17,7 +17,14 @@ const control = new ControlPlane(path.resolve(config.paths.controlDir));
 
 if (command === 'kill') {
   control.kill(option('--reason') ?? 'operator');
-  console.log(`kill switch set in ${config.paths.controlDir}. Open positions are not closed.`);
+  const policy = config.risk.onKill;
+  const detail =
+    policy === 'flatten'
+      ? 'The running desk sends a full sell for each marked position.'
+      : policy === 'stops'
+        ? 'The running desk keeps stops on and does not open new buys.'
+        : 'Open positions are not closed.';
+  console.log(`kill switch set in ${config.paths.controlDir}. ${detail}`);
 } else if (command === 'pause') {
   control.pause(option('--reason') ?? 'operator');
   console.log('paused. Protective exits still run. New entries do not.');

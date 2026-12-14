@@ -54,9 +54,18 @@ export class ControlPlane {
     return this.shouldStopLoop() || this.isPaused();
   }
 
-  exitsBlocked(): boolean {
-    // Pause must not block stops. Kill and process shutdown do.
-    return this.shouldStopLoop();
+  isMemoryStopped(): boolean {
+    return this.memoryStop !== undefined;
+  }
+
+  /**
+   * Pause never blocks stops. A process shutdown does.
+   * freeze also blocks stops. stops and flatten keep them available while the kill file is set.
+   */
+  exitsBlocked(onKill: 'freeze' | 'stops' | 'flatten' = 'freeze'): boolean {
+    if (this.memoryStop !== undefined) return true;
+    if (!this.isKilled()) return false;
+    return onKill === 'freeze';
   }
 
   killReason(): string | undefined {

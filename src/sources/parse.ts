@@ -127,6 +127,7 @@ export function parsePumpCoins(body: unknown): TokenCandidate[] {
       bondingProgressPct: progress,
       bondingComplete: complete,
       socialNote: twitter,
+      devWallet: address(coin.creator),
       // Bonding-curve reserves and `complete` are not evidence that LP was burned or locked.
     });
   }
@@ -165,9 +166,15 @@ export function parseJupiterPumpTokens(body: unknown): TokenCandidate[] {
       createdAtMs: Number.isFinite(createdAtMs) ? createdAtMs : undefined,
       holderCount: num(token.holderCount),
       socialNote: str(token.twitter),
+      devWallet: address(token.dev) ?? address(token.creator),
     });
   }
   return out;
+}
+
+function address(value: unknown): string | undefined {
+  const text = str(value);
+  return looksLikeAddress(text) ? text : undefined;
 }
 
 function volumeUsd(stats: Record<string, unknown> | undefined): number | undefined {

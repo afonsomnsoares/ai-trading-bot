@@ -82,20 +82,58 @@ export function findPosition(state: PortfolioState, mint: string): Position | un
   return state.positions.find((position) => position.mint === mint);
 }
 
+/** A sell raw strictly below the held raw is a slice. Everything else closes the position. */
+export function partialSellRaw(orderRaw: string | null | undefined, heldRaw: string | undefined): string | undefined {
+  if (!orderRaw || !heldRaw) return undefined;
+  try {
+    const sold = BigInt(orderRaw);
+    const held = BigInt(heldRaw);
+    if (sold > 0n && sold < held) return orderRaw;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export function applyBuy(state: PortfolioState, position: Position, solSpent: number, decisionId: string): void {
   state.cashSol = round(state.cashSol - solSpent, 9);
   state.positions.push(position);
   remember(state, decisionId);
 }
 
-export function applySell(state: PortfolioState, mint: string, fill: PaperFill, decisionId: string): number {
+/**
+ * `soldRaw` below the held amount is a partial sell. The cost basis shrinks in proportion.
+ * Absent, zero, or a raw amount at least the held size closes the position.
+ */
+export function applySell(
+  state: PortfolioState,
+  mint: string,
+  fill: PaperFill,
+  decisionId: string,
+  soldRaw?: string,
+): number {
   const index = state.positions.findIndex((position) => position.mint === mint);
   const existing = index >= 0 ? state.positions[index] : undefined;
   if (!existing) throw new Error(`no position to sell for ${mint}`);
-  const pnl = round(fill.sol - existing.entrySol, 9);
+  const heldRaw = BigInt(existing.tokenRaw);
+  const sold = soldRaw === undefined ? heldRaw : BigInt(soldRaw);
+  const partial = sold > 0n && sold < heldRaw;
+  if (!partial) {
+    const pnl = round(fill.sol - existing.entrySol, 9);
+    state.cashSol = round(state.cashSol + fill.sol, 9);
+    state.realizedPnlSol = round(state.realizedPnlSol + pnl, 9);
+    state.positions.splice(index, 1);
+    remember(state, decisionId);
+    return pnl;
+  }
+  if (!existing.entryTokenRaw) existing.entryTokenRaw = heldRaw.toString();
+  const cost = round(existing.entrySol * (Number(sold) / Number(heldRaw)), 9);
+  const pnl = round(fill.sol - cost, 9);
+  existing.tokenRaw = (heldRaw - sold).toString();
+  existing.tokenUi = uiFromRaw(existing.tokenRaw, existing.decimals);
+  existing.entrySol = round(Math.max(0, existing.entrySol - cost), 9);
   state.cashSol = round(state.cashSol + fill.sol, 9);
   state.realizedPnlSol = round(state.realizedPnlSol + pnl, 9);
-  state.positions.splice(index, 1);
   remember(state, decisionId);
   return pnl;
 }

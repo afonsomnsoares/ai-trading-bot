@@ -4,7 +4,7 @@ import { analyze } from './agents/analyst.js';
 import { applyFilters } from './agents/filter.js';
 import { record } from './agents/logger.js';
 import type { NarrationBrief } from './agents/narrator.js';
-import { decideEntry, decideExits } from './agents/risk.js';
+import { decideEntry, decideExits, flattenPositions } from './agents/risk.js';
 import { scout } from './agents/scout.js';
 import type { AppConfig } from './config.js';
 import type { ControlPlane } from './control.js';
@@ -12,9 +12,12 @@ import type { ExecContext, Executor } from './execution/executor.js';
 import type { Journal } from './journal.js';
 import { log } from './log.js';
 import { dailyPnlSol, markEquitySol, rollDay, savePortfolio } from './portfolio.js';
+import type { SourceBreaker } from './sources/breaker.js';
+import { saveDevBook } from './sources/devWallet.js';
 import type { Enricher, MemoryHolderBook } from './sources/enrich.js';
 import { saveHolderBook } from './sources/enrich.js';
 import type { MarketSource } from './sources/index.js';
+import { socialScoreFromPosts, type SocialPost } from './sources/xSearch.js';
 import type { AnalystView, ExecutionResult, PortfolioState, RiskDecision, TickSummary, TokenCandidate } from './types.js';
 import { errorMessage, round } from './util.js';
 
@@ -35,8 +38,14 @@ export interface Runtime {
   narrate: (brief: NarrationBrief) => Promise<string | null>;
   /** Optional. A null result leaves the quantitative score unchanged. Cannot unkill a mint. */
   adjustScore?: (view: AnalystView) => Promise<{ adjustment: number; reason: string } | null>;
+  /** Latest raw token balance for a dev wallet. A miss does not sell. */
+  readDevBalance?: (wallet: string, mint: string) => Promise<string | undefined>;
+  /** Recent public posts for a mint. A miss leaves the social score unknown. */
+  searchX?: (mint: string) => Promise<readonly SocialPost[]>;
   /** Settles live signatures that were broadcast and not yet written into the book. */
   reconcile?: () => Promise<ExecutionResult[]>;
+  /** Skips a source after repeated failures. Optional so tests can omit it. */
+  sourceBreaker?: SourceBreaker;
   spendableSol: () => Promise<number | undefined>;
   /** Live mode journals an intent before execution so a crash is visible on the next start. */
   modeLiveIntent: boolean;
@@ -56,27 +65,27 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
   }
 
   if (rt.control.isKilled()) {
-    summary.stopped = true;
-    summary.notes.push('kill switch is set; no exits and no entries were sent');
+    await handleKill(rt, summary, notes);
     return summary;
   }
 
   const sol = await rt.solPrice();
   if (sol.stale) notes.push('SOL price is the configured fallback; new entries are blocked');
 
-  const discovered = await scout(rt.sources, rt.config.maxCandidatesPerTick, runId);
+  const discovered = await scout(rt.sources, rt.config.maxCandidatesPerTick, runId, rt.sourceBreaker, now);
   summary.discovered = discovered.discovered.length;
   summary.sourceErrors = discovered.errors.length;
   summary.sourceErrorDetails = discovered.errors.map((error) => `${error.source}: ${error.message}`);
+  summary.sourceTimings = discovered.timings;
   for (const candidate of discovered.discovered) rt.rememberPrice(candidate.mint, candidate.priceUsd);
   await record(rt.journal, runId, now, 'scout', {
     count: discovered.discovered.length,
     mints: discovered.discovered.map((candidate) => candidate.mint),
     errors: discovered.errors,
+    timings: discovered.timings,
   });
   if (rt.control.isKilled()) {
-    summary.stopped = true;
-    summary.notes = [...notes, 'kill switch is set; no exits and no entries were sent'];
+    await handleKill(rt, summary, notes);
     return summary;
   }
 
@@ -107,13 +116,15 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
     }
   }
 
-  if (!rt.control.exitsBlocked()) {
+  if (!rt.control.exitsBlocked(rt.config.risk.onKill)) {
+    const devBalances = await readOpenDevBalances(rt);
     const exits = decideExits({
       portfolio: rt.portfolio,
       marks,
       solPriceUsd: sol.usd,
       config: rt.config,
       now,
+      devBalances,
     });
     for (const decision of exits) {
       if (rt.control.exitsBlocked()) break;
@@ -124,6 +135,7 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
         liquidityUsd: undefined,
         control: rt.control,
         purpose: 'exit',
+        killPolicy: rt.config.risk.onKill,
       });
       countResult(summary, result);
     }
@@ -191,6 +203,32 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
   return summary;
 }
 
+async function fillSocial(rt: Runtime, mint: string, snap: { socialScore?: number }): Promise<void> {
+  if (rt.config.filters.socialSignals !== 'score' || snap.socialScore !== undefined || !rt.searchX) return;
+  try {
+    const posts = await rt.searchX(mint);
+    const scored = socialScoreFromPosts(posts);
+    if (scored !== undefined) snap.socialScore = scored;
+  } catch {
+    // A failed search is unknown. It does not kill and it does not approve.
+  }
+}
+
+async function readOpenDevBalances(rt: Runtime): Promise<Map<string, string>> {
+  const balances = new Map<string, string>();
+  if (!(rt.config.risk.devSellDropPct > 0) || !rt.readDevBalance) return balances;
+  for (const position of rt.portfolio.positions) {
+    if (!position.devWallet) continue;
+    try {
+      const raw = await rt.readDevBalance(position.devWallet, position.mint);
+      if (raw !== undefined) balances.set(position.mint, raw);
+    } catch {
+      // An unread dev balance is not a sell.
+    }
+  }
+  return balances;
+}
+
 interface CandidateContext {
   equitySol: number | undefined;
   solPriceUsd: number;
@@ -220,6 +258,8 @@ export async function processCandidate(
     if (comment) await record(rt.journal, runId, now, 'narration', { mint: candidate.mint, comment });
     return 'killed';
   }
+
+  await fillSocial(rt, candidate.mint, snap);
 
   let view = analyze(
     candidate,
@@ -264,12 +304,20 @@ export async function processCandidate(
       liquidityUsd: snap.liquidityUsd,
       control: rt.control,
       purpose: 'entry',
+      killPolicy: rt.config.risk.onKill,
     },
     {
       factors: view.factors,
       filterNotes: verdict.observations,
       aiAdjustment: view.aiAdjustment,
       aiReason: view.aiReason,
+      context: {
+        profile: rt.config.filters.profile,
+        honeypot: snap.honeypot,
+        devSoldPct: snap.devSoldPct,
+        bundleEvidence: snap.bundleEvidence,
+        onKill: rt.config.risk.onKill,
+      },
     },
   );
   return status;
@@ -330,6 +378,58 @@ async function rememberMarks(
 async function persist(rt: Runtime): Promise<void> {
   await savePortfolio(rt.config.paths.portfolio, rt.portfolio);
   await saveHolderBook(rt.config.paths.holderHistory, rt.holders);
+  if (rt.enricher.devBook) await saveDevBook(rt.config.paths.devBalances, rt.enricher.devBook);
+}
+
+async function handleKill(rt: Runtime, summary: TickSummary, notes: string[]): Promise<void> {
+  const policy = rt.config.risk.onKill;
+  if (policy === 'freeze') {
+    summary.stopped = true;
+    summary.notes = [...notes, 'kill switch is set; no exits and no entries were sent'];
+    return;
+  }
+  const sol = await rt.solPrice();
+  const now = rt.now();
+  const marks = new Map<string, number>();
+  for (const position of rt.portfolio.positions) {
+    const price = await rt.mark(position.mint);
+    if (price === undefined || !(price > 0)) {
+      notes.push(`no price for ${position.symbol}; kill did not close it`);
+      continue;
+    }
+    marks.set(position.mint, price);
+    if (price > position.highWaterPriceUsd) position.highWaterPriceUsd = price;
+  }
+  const exits =
+    policy === 'flatten'
+      ? flattenPositions({ portfolio: rt.portfolio, marks, solPriceUsd: sol.usd, config: rt.config, now })
+      : decideExits({
+          portfolio: rt.portfolio,
+          marks,
+          solPriceUsd: sol.usd,
+          config: rt.config,
+          now,
+          devBalances: await readOpenDevBalances(rt),
+        });
+  for (const decision of exits) {
+    summary.exitsApproved += 1;
+    const result = await finishDecision(rt, summary.runId, now, decision, {
+      now,
+      solPriceUsd: sol.usd,
+      liquidityUsd: undefined,
+      control: rt.control,
+      purpose: 'exit',
+      killPolicy: policy,
+    });
+    countResult(summary, result);
+  }
+  const note =
+    policy === 'flatten'
+      ? 'kill switch is set; a sell was sent for each marked position'
+      : 'kill switch is set; entries are blocked and stops still run';
+  summary.notes = [...notes, note];
+  await rememberMarks(rt, summary.runId, now, marks, sol.usd);
+  await persist(rt);
 }
 
 function countResult(
@@ -358,6 +458,7 @@ function emptySummary(runId: string): TickSummary {
     confirming: 0,
     rejected: 0,
     sourceErrorDetails: [],
+    sourceTimings: [],
     notes: [],
   };
 }

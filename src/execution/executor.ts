@@ -1,13 +1,15 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Keypair } from '@solana/web3.js';
+import { PublicKey, SystemProgram, Transaction, type Keypair, type VersionedTransaction } from '@solana/web3.js';
+import bs58 from 'bs58';
 import type { AppConfig } from '../config.js';
 import type { ControlPlane } from '../control.js';
-import { applyBuy, applySell, findPosition, markDecisionUsed, markPending, savePortfolio } from '../portfolio.js';
+import { applyBuy, applySell, findPosition, markDecisionUsed, markPending, partialSellRaw, savePortfolio } from '../portfolio.js';
 import type { ExecutionResult, PendingConfirmation, PortfolioState, RiskApproval, RiskDecision } from '../types.js';
-import { asRecord, errorMessage, str } from '../util.js';
+import { asRecord, errorMessage, str, uiFromRaw } from '../util.js';
 import { simulateFill } from './fills.js';
 import { applyConfirmedFill, dropConfirmation, failedConfirmation, rememberConfirmation } from './confirm.js';
+import { chooseSubmit, sendJitoBundle, tipAccount } from './jito.js';
 import { buyAmountRaw, deserializeSwap, jupiterQuote, jupiterSwapTransaction, quoteMints } from './jupiter.js';
 import type { JsonClient } from '../net/http.js';
 import { sleep } from '../util.js';
@@ -18,6 +20,8 @@ export interface ExecContext {
   liquidityUsd: number | undefined;
   control: ControlPlane;
   purpose: 'entry' | 'exit';
+  /** freeze blocks exits while killed. stops and flatten still allow them. */
+  killPolicy?: 'freeze' | 'stops' | 'flatten';
 }
 
 export interface Executor {
@@ -40,9 +44,18 @@ export function gateApproval(decision: RiskDecision, ctx: ExecContext, used: rea
   if (ctx.now > decision.expiresAt) return rejected(decision, 'refused: approval expired');
   if (used.includes(decision.decisionId)) return rejected(decision, 'refused: approval was already used');
   if (ctx.purpose === 'entry' && ctx.control.entriesBlocked()) return rejected(decision, 'refused: entries are blocked');
-  if (ctx.purpose === 'exit' && ctx.control.exitsBlocked()) return rejected(decision, 'refused: exits are blocked');
-  if (ctx.control.isKilled()) return rejected(decision, 'refused: kill switch is set');
+  if (ctx.purpose === 'exit' && ctx.control.exitsBlocked(ctx.killPolicy ?? 'freeze')) {
+    return rejected(decision, 'refused: exits are blocked');
+  }
+  if (killBlocksOrder(ctx)) return rejected(decision, 'refused: kill switch is set');
   return undefined;
+}
+
+function killBlocksOrder(ctx: ExecContext): boolean {
+  const policy = ctx.killPolicy ?? 'freeze';
+  if (ctx.control.isMemoryStopped()) return true;
+  if (!ctx.control.isKilled()) return false;
+  return ctx.purpose !== 'exit' || policy === 'freeze';
 }
 
 export class PaperExecutor implements Executor {
@@ -63,10 +76,14 @@ export class PaperExecutor implements Executor {
     const position = findPosition(this.portfolio, approval.mint);
     if (approval.order.side === 'sell' && !position) return rejected(approval, 'refused: no position to sell');
 
+    const partialRaw = partialSellRaw(approval.order.tokenRaw, position?.tokenRaw);
     const outcome = simulateFill({
       side: approval.order.side,
       sizeSol: approval.order.sizeSol,
-      tokenUi: position?.tokenUi ?? 0,
+      tokenUi:
+        approval.order.side === 'sell' && partialRaw
+          ? uiFromRaw(partialRaw, approval.order.decimals)
+          : (position?.tokenUi ?? 0),
       priceUsd: approval.order.referencePriceUsd,
       liquidityUsd: ctx.liquidityUsd,
       solPriceUsd: ctx.solPriceUsd,
@@ -96,12 +113,15 @@ export class PaperExecutor implements Executor {
           stopLossPct: approval.order.stopLossPct,
           trailingStopPct: approval.order.trailingStopPct,
           priceMisses: 0,
+          entryTokenRaw: outcome.fill.tokenRaw,
+          devWallet: approval.order.devWallet,
+          devBalanceRaw: approval.order.devBalanceRaw,
         },
         outcome.fill.sol,
         approval.decisionId,
       );
     } else {
-      applySell(this.portfolio, approval.mint, outcome.fill, approval.decisionId);
+      applySell(this.portfolio, approval.mint, outcome.fill, approval.decisionId, partialRaw);
     }
 
     await savePortfolio(this.portfolioPath, this.portfolio);
@@ -119,6 +139,8 @@ export class PaperExecutor implements Executor {
 export interface LiveBroadcaster {
   sendRawTransaction(raw: Uint8Array): Promise<string>;
   signatureState(signature: string): Promise<'confirmed' | 'failed' | 'pending'>;
+  /** Raw token amount the owner holds. Absent means the adapter cannot read a wallet delta. */
+  tokenBalance?(owner: string, mint: string): Promise<string | undefined>;
 }
 
 export class LiveExecutor implements Executor {
@@ -139,7 +161,7 @@ export class LiveExecutor implements Executor {
     const blocked = gateApproval(decision, ctx, this.options.portfolio.usedDecisionIds);
     if (blocked) return blocked;
     const approval = decision as RiskApproval;
-    if (ctx.control.isKilled()) return rejected(approval, 'refused: kill switch is set');
+    if (killBlocksOrder(ctx)) return rejected(approval, 'refused: kill switch is set');
 
     const signing = this.options.config.execution.signingMode;
     if (signing === 'session-key' && !this.options.signer) {
@@ -198,19 +220,20 @@ export class LiveExecutor implements Executor {
         };
       }
 
-      // Recheck immediately before broadcast. A kill during quote-building must still win.
-      if (ctx.control.isKilled() || ctx.control.shouldStopLoop()) {
+      // Recheck immediately before broadcast. A freeze kill during quote-building must still win.
+      // stops and flatten are allowed to broadcast the protective sell.
+      if (killBlocksOrder(ctx)) {
         return rejected(approval, 'refused: stopped before broadcast');
       }
       const tx = deserializeSwap(serialized);
       tx.sign([this.options.signer!]);
-      const signature = await this.options.chain.sendRawTransaction(tx.serialize());
-      const pending = pendingFrom(approval, signature, str(asRecord(quote)?.outAmount) ?? '0', ctx.now);
+      const submitted = await this.submitSigned(tx);
+      const pending = pendingFrom(approval, submitted.signature, str(asRecord(quote)?.outAmount) ?? '0', ctx.now);
       rememberConfirmation(this.options.portfolio, pending);
       markDecisionUsed(this.options.portfolio, approval.decisionId);
       await savePortfolio(this.options.portfolioPath, this.options.portfolio);
-      const state = await this.poll(signature);
-      return this.finishConfirmation(pending, state);
+      const state = await this.poll(submitted.signature);
+      return this.finishConfirmation(pending, state, submitted.note);
     } catch (error) {
       const pending = this.options.portfolio.pendingConfirmations.find((row) => row.decisionId === approval.decisionId);
       if (pending) {
@@ -246,9 +269,30 @@ export class LiveExecutor implements Executor {
     }
   }
 
+  /**
+   * Jito replaces sendRawTransaction. The stored signature is the swap's first signature.
+   * A failed or timed-out send is not retried and does not fall through to RPC.
+   */
+  private async submitSigned(tx: VersionedTransaction): Promise<{ signature: string; note?: string }> {
+    if (chooseSubmit(this.options.config.execution.submitVia) === 'jito') {
+      const sig = tx.signatures[0];
+      if (!sig || sig.length === 0) throw new Error('swap transaction has no signature');
+      const bundle = [bs58.encode(tx.serialize())];
+      const tipLamports = this.options.config.execution.jitoTipLamports;
+      if (tipLamports > 0) {
+        bundle.push(bs58.encode(signedTipTransfer(this.options.signer!, tipLamports, tx.message.recentBlockhash)));
+      }
+      const bundleId = await sendJitoBundle(this.options.http, this.options.config.execution.jitoBlockEngineUrl, bundle);
+      return { signature: bs58.encode(sig), note: `Jito bundle ${bundleId}` };
+    }
+    const signature = await this.options.chain.sendRawTransaction(tx.serialize());
+    return { signature };
+  }
+
   private async finishConfirmation(
     pending: PendingConfirmation,
     state: 'confirmed' | 'failed' | 'pending',
+    broadcastNote?: string,
   ): Promise<ExecutionResult> {
     if (state === 'pending') {
       return {
@@ -256,17 +300,35 @@ export class LiveExecutor implements Executor {
         decisionId: pending.decisionId,
         mint: pending.mint,
         status: 'confirming',
-        reason: 'broadcast; waiting for confirmation before the book is updated',
+        reason: broadcastNote
+          ? `broadcast via ${broadcastNote}; waiting for confirmation before the book is updated`
+          : 'broadcast; waiting for confirmation before the book is updated',
         signature: pending.signature,
       };
     }
     dropConfirmation(this.options.portfolio, pending.signature);
-    const result =
-      state === 'confirmed'
-        ? applyConfirmedFill(this.options.portfolio, pending, this.options.now?.() ?? Date.now())
-        : failedConfirmation(pending, 'the cluster rejected the transaction; the book was not changed');
+    const now = this.options.now?.() ?? Date.now();
+    let result: ExecutionResult;
+    if (state === 'confirmed') {
+      const wallet = await confirmedBuyRaw(pending, this.booking());
+      result = wallet
+        ? applyConfirmedFill(this.options.portfolio, pending, now, wallet)
+        : applyConfirmedFill(this.options.portfolio, pending, now);
+      if (broadcastNote) result = { ...result, reason: `${result.reason}; ${broadcastNote}` };
+    } else {
+      result = failedConfirmation(pending, 'the cluster rejected the transaction; the book was not changed');
+    }
     await savePortfolio(this.options.portfolioPath, this.options.portfolio);
     return result;
+  }
+
+  private booking(): WalletBooking {
+    const owner = this.options.signer?.publicKey.toBase58() || this.options.config.execution.publicKey || undefined;
+    return {
+      bookWalletDelta: this.options.config.execution.bookWalletDelta,
+      owner,
+      tokenBalance: this.options.chain.tokenBalance,
+    };
   }
 
   private notePrepared(approval: RiskApproval): void {
@@ -286,25 +348,74 @@ export class LiveExecutor implements Executor {
   }
 }
 
+export interface WalletBooking {
+  bookWalletDelta?: boolean;
+  owner?: string;
+  tokenBalance?: LiveBroadcaster['tokenBalance'];
+  /** Drop a still-pending signature after this many milliseconds. Zero waits forever. */
+  pendingGiveUpMs?: number;
+}
+
 export async function reconcileConfirmations(
   portfolio: PortfolioState,
   chain: LiveBroadcaster,
   portfolioPath: string,
   now: number,
+  opts?: WalletBooking,
 ): Promise<ExecutionResult[]> {
   const results: ExecutionResult[] = [];
   for (const pending of [...portfolio.pendingConfirmations]) {
     const state = await chain.signatureState(pending.signature);
-    if (state === 'pending') continue;
+    if (state === 'pending') {
+      const giveUpMs = opts?.pendingGiveUpMs ?? 0;
+      if (giveUpMs > 0 && now - pending.submittedAt >= giveUpMs) {
+        dropConfirmation(portfolio, pending.signature);
+        results.push(failedConfirmation(pending, 'confirmation timed out; the book was not changed'));
+      }
+      continue;
+    }
     dropConfirmation(portfolio, pending.signature);
+    if (state !== 'confirmed') {
+      results.push(failedConfirmation(pending, 'confirmation failed; the book was not changed'));
+      continue;
+    }
+    const wallet = await confirmedBuyRaw(pending, opts);
     results.push(
-      state === 'confirmed'
-        ? applyConfirmedFill(portfolio, pending, now)
-        : failedConfirmation(pending, 'confirmation failed; the book was not changed'),
+      wallet ? applyConfirmedFill(portfolio, pending, now, wallet) : applyConfirmedFill(portfolio, pending, now),
     );
   }
   if (results.length > 0) await savePortfolio(portfolioPath, portfolio);
   return results;
+}
+
+async function confirmedBuyRaw(
+  pending: PendingConfirmation,
+  opts: WalletBooking | undefined,
+): Promise<{ tokenRaw: string } | undefined> {
+  if (!opts?.bookWalletDelta || pending.side !== 'buy') return undefined;
+  const read = opts.tokenBalance;
+  const owner = opts.owner;
+  if (!read || !owner) return undefined;
+  try {
+    const raw = await read(owner, pending.mint);
+    if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return undefined;
+    return { tokenRaw: raw };
+  } catch {
+    return undefined;
+  }
+}
+
+function signedTipTransfer(signer: Keypair, lamports: number, recentBlockhash: string): Uint8Array {
+  const tx = new Transaction({ feePayer: signer.publicKey, recentBlockhash });
+  tx.add(
+    SystemProgram.transfer({
+      fromPubkey: signer.publicKey,
+      toPubkey: new PublicKey(tipAccount(Date.now())),
+      lamports,
+    }),
+  );
+  tx.sign(signer);
+  return Uint8Array.from(tx.serialize());
 }
 
 function pendingFrom(approval: RiskApproval, signature: string, outAmount: string, now: number): PendingConfirmation {
@@ -323,5 +434,7 @@ function pendingFrom(approval: RiskApproval, signature: string, outAmount: strin
     stopLossPct: approval.order.stopLossPct,
     trailingStopPct: approval.order.trailingStopPct,
     score: approval.order.score,
+    devWallet: approval.order.devWallet,
+    devBalanceRaw: approval.order.devBalanceRaw,
   };
 }

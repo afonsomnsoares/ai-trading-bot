@@ -46,6 +46,7 @@ export interface SheetModel {
   sample: boolean;
   subtitle: string;
   modeLabel: string;
+  profileLabel: string;
   live: boolean;
   paused: boolean;
   killed: boolean;
@@ -241,12 +242,14 @@ function rangeLabel(range: RangeKey): string {
   return '30-day';
 }
 
-function flags(desk: DeskSnapshot): Pick<SheetModel, 'modeLabel' | 'live' | 'paused' | 'killed'> {
+function flags(desk: DeskSnapshot): Pick<SheetModel, 'modeLabel' | 'live' | 'paused' | 'killed' | 'profileLabel'> {
   const killed = desk.control === 'killed';
   const paused = desk.control === 'paused';
   const live = desk.mode === 'live';
   const modeLabel = killed ? 'KILLED' : paused ? 'PAUSED' : live ? 'LIVE TRADING' : 'PAPER TRADING';
-  return { modeLabel, live, paused, killed };
+  const profile = desk.profile ?? 'conservative';
+  const profileLabel = profile === 'early' ? 'EARLY' : profile === 'balanced' ? 'BALANCED' : 'CONSERVATIVE';
+  return { modeLabel, live, paused, killed, profileLabel };
 }
 
 function signalFrom(event: ActivityItem): SignalRow {
@@ -316,6 +319,8 @@ function ruleLabel(rule: string): string {
     lp_burned_or_locked: 'LP not burned or locked',
     max_top10_holders: 'top 10 concentration',
     max_bundle_pct: 'bundle share',
+    honeypot: 'honeypot',
+    dev_sold: 'dev sold',
     min_liquidity: 'thin liquidity',
     min_volume: 'thin volume',
     token_age: 'token age',

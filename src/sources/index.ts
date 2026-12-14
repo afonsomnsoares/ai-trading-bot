@@ -1,5 +1,8 @@
 import { HttpError, type JsonClient } from '../net/http.js';
 import type { AppConfig } from '../config.js';
+import { SourceBreaker } from './breaker.js';
+import { CopyTradeSource } from './copyTrade.js';
+import { PumpStreamSource } from './pumpStream.js';
 import { fixtureCandidates } from './fixture.js';
 import { parseDexScreenerPairs, parseDexScreenerProfiles, parseGeckoPools, parseJupiterPumpTokens, parsePumpCoins, parseRaydiumPools } from './parse.js';
 import type { SourceId, TokenCandidate } from '../types.js';
@@ -22,14 +25,23 @@ export function dedupeCandidates(candidates: TokenCandidate[], limit: number): T
   return out;
 }
 
-export function buildSources(config: AppConfig, http: JsonClient, now: () => number): MarketSource[] {
+export function buildSources(
+  config: AppConfig,
+  http: JsonClient,
+  now: () => number,
+  pumpStream?: PumpStreamSource,
+): MarketSource[] {
   const sources: MarketSource[] = [];
+  if (pumpStream) sources.push(pumpStream);
   if (config.sources.dexscreener) sources.push(new DexScreenerSource(http, config.endpoints.dexscreener));
   if (config.sources.pumpfun) {
     sources.push(new PumpFunSource(http, config.endpoints.pumpfun, config.endpoints.jupiterTokens));
   }
   if (config.sources.raydium) sources.push(new RaydiumSource(http, config.endpoints.raydium));
   if (config.sources.geckoterminal) sources.push(new GeckoSource(http, config.endpoints.geckoterminal));
+  if (config.sources.copyTrade) {
+    sources.push(new CopyTradeSource(http, config.network.solanaRpcUrl, config.risk.smartMoneyWallets));
+  }
   if (config.sources.fixture) {
     sources.push({
       id: 'fixture',
@@ -117,19 +129,37 @@ export class GeckoSource implements MarketSource {
 export async function discoverAll(
   sources: MarketSource[],
   limit: number,
-): Promise<{ candidates: TokenCandidate[]; errors: Array<{ source: SourceId; message: string }> }> {
+  breaker?: SourceBreaker,
+  now = Date.now(),
+): Promise<{
+  candidates: TokenCandidate[];
+  errors: Array<{ source: SourceId; message: string }>;
+  timings: Array<{ source: SourceId; ms: number; ok: boolean }>;
+}> {
   const errors: Array<{ source: SourceId; message: string }> = [];
+  const timings: Array<{ source: SourceId; ms: number; ok: boolean }> = [];
   const batches = await Promise.all(
     sources.map(async (source) => {
+      if (breaker && !breaker.allow(source.id, now)) {
+        errors.push({ source: source.id, message: 'circuit open' });
+        timings.push({ source: source.id, ms: 0, ok: false });
+        return [];
+      }
+      const started = Date.now();
       try {
-        return await source.discover(limit);
+        const rows = await source.discover(limit);
+        breaker?.success(source.id);
+        timings.push({ source: source.id, ms: Date.now() - started, ok: true });
+        return rows;
       } catch (error) {
+        breaker?.failure(source.id, now);
         errors.push({ source: source.id, message: errorMessage(error) });
+        timings.push({ source: source.id, ms: Date.now() - started, ok: false });
         return [];
       }
     }),
   );
-  return { candidates: dedupeCandidates(batches.flat(), limit), errors };
+  return { candidates: dedupeCandidates(batches.flat(), limit), errors, timings };
 }
 
 export async function fetchDexScreenerToken(http: JsonClient, base: string, mint: string): Promise<TokenCandidate | undefined> {

@@ -33,6 +33,17 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     send(response, 200, await snapshot());
     return;
   }
+  if (request.method === 'GET' && url.pathname === '/api/journal') {
+    const text = await readJournal(path.resolve(config.paths.journal), 8_000_000);
+    response.writeHead(200, {
+      'content-type': 'application/x-ndjson; charset=utf-8',
+      'content-disposition': 'attachment; filename="journal.jsonl"',
+      'cache-control': 'no-store',
+      ...cors(),
+    });
+    response.end(text);
+    return;
+  }
   if (request.method === 'GET' && url.pathname === '/api/health') {
     const body = await snapshot();
     const failing = body.sourceHealth.filter((row) => !row.ok);
@@ -58,8 +69,11 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     if (action === 'pause') control.pause('dashboard');
     else if (action === 'resume') control.resume();
     else if (action === 'kill') control.kill('dashboard');
-    else {
-      send(response, 400, { error: 'action must be pause, resume, or kill' });
+    else if (action === 'reset-kill') {
+      control.resetKill();
+      control.pause('dashboard');
+    } else {
+      send(response, 400, { error: 'action must be pause, resume, kill, or reset-kill' });
       return;
     }
     send(response, 200, await snapshot());
@@ -105,7 +119,7 @@ async function stream(request: IncomingMessage, response: ServerResponse): Promi
 async function snapshot() {
   const [portfolio, journal] = await Promise.all([
     readPortfolio(path.resolve(config.paths.portfolio)),
-    readJournal(path.resolve(config.paths.journal)),
+    readJournal(path.resolve(config.paths.journal), 400_000),
   ]);
   const mode: DeskMode = config.mode === 'live' ? 'live' : 'paper';
   return buildDeskSnapshot({
@@ -114,6 +128,9 @@ async function snapshot() {
     portfolio,
     journal,
     now: Date.now(),
+    profile: config.filters.profile,
+    onKill: config.risk.onKill,
+    sourceDegradedMs: config.alerts.sourceDegradedMs,
   });
 }
 
@@ -138,10 +155,10 @@ async function readPortfolio(file: string): Promise<PortfolioState | null> {
   }
 }
 
-async function readJournal(file: string): Promise<string> {
+async function readJournal(file: string, maxBytes: number): Promise<string> {
   try {
     const text = await readFile(file, 'utf8');
-    return text.length > 400_000 ? text.slice(-400_000) : text;
+    return text.length > maxBytes ? text.slice(-maxBytes) : text;
   } catch {
     return '';
   }

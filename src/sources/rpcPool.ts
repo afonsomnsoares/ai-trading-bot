@@ -1,8 +1,10 @@
 import { Connection, PublicKey, type ConnectionConfig } from '@solana/web3.js';
 import { interpretSignatureStatus } from '../execution/confirm.js';
 import { sleep } from '../util.js';
+import type { FlowPoint } from './bundle.js';
 import {
   bondingCurvePda,
+  loadDevTokenBalance,
   loadHolders,
   loadMint,
   lpLooksBurnedOrLocked,
@@ -68,6 +70,7 @@ export class RpcPool {
   readonly holderCache: TtlCache<HolderFacts>;
   readonly curveCache: TtlCache<{ value: BondingCurveFacts | undefined }>;
   readonly slotCache: TtlCache<number[]>;
+  readonly flowCache: TtlCache<FlowPoint[]>;
   lastError: string | undefined;
 
   constructor(
@@ -93,6 +96,7 @@ export class RpcPool {
     this.holderCache = new TtlCache(60_000, now);
     this.curveCache = new TtlCache(60_000, now);
     this.slotCache = new TtlCache(120_000, now);
+    this.flowCache = new TtlCache(60_000, now);
   }
 
   get urlCount(): number {
@@ -139,6 +143,11 @@ export class RpcPool {
     return value;
   }
 
+  /** Raw balance of this mint in the dev wallet. Undefined when the balance cannot be proven. */
+  async devTokenBalanceRaw(owner: string, mint: string): Promise<string | undefined> {
+    return loadDevTokenBalance(this.reader(), owner, mint);
+  }
+
   async recentSlots(mint: string): Promise<number[]> {
     const hit = this.slotCache.get(mint);
     if (hit) return hit;
@@ -150,8 +159,71 @@ export class RpcPool {
     return slots;
   }
 
+  /**
+   * Slot list, plus fee payers for coins younger than 60 minutes.
+   * The parsed fetch is one getParsedTransactions of at most 12 signatures.
+   * Older coins skip that call. A parse failure still returns the slots.
+   */
+  async recentFlow(mint: string, ageSec: number | undefined): Promise<FlowPoint[]> {
+    const hit = this.flowCache.get(mint);
+    if (hit) return hit;
+    const signatures = await this.attempt((connection) =>
+      connection.getSignaturesForAddress(new PublicKey(mint), { limit: 25 }),
+    );
+    const slots = signatures.map((row) => row.slot);
+    this.slotCache.set(mint, slots);
+    if (ageSec === undefined || ageSec > 3_600) {
+      const points = slots.map((slot) => ({ slot }));
+      this.flowCache.set(mint, points);
+      return points;
+    }
+    const sample = signatures.slice(0, 12);
+    let points: FlowPoint[] = sample.map((row) => ({ slot: row.slot }));
+    try {
+      const parsed = await this.attempt((connection) =>
+        connection.getParsedTransactions(
+          sample.map((row) => row.signature),
+          { maxSupportedTransactionVersion: 0 },
+        ),
+      );
+      points = sample.map((row, index) => ({ slot: row.slot, signer: signerOf(parsed[index] ?? null) }));
+    } catch {
+      points = sample.map((row) => ({ slot: row.slot }));
+    }
+    this.flowCache.set(mint, points);
+    return points;
+  }
+
   async getBalance(owner: PublicKey): Promise<number> {
     return this.attempt((connection) => connection.getBalance(owner));
+  }
+
+  /**
+   * Raw token amount owned by `owner` for `mint`, across SPL Token and Token-2022.
+   * Any RPC or parse failure returns undefined so the caller can keep the quote.
+   */
+  async tokenBalance(owner: PublicKey, mint: string): Promise<string | undefined> {
+    let mintKey: PublicKey;
+    try {
+      mintKey = new PublicKey(mint);
+    } catch {
+      return undefined;
+    }
+    const mintText = mintKey.toBase58();
+    const filters: ({ mint: PublicKey } | { programId: PublicKey })[] = [
+      { mint: mintKey },
+      { programId: new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb') },
+    ];
+    for (const filter of filters) {
+      try {
+        const response = await this.attempt((connection) => connection.getParsedTokenAccountsByOwner(owner, filter));
+        const total = sumTokenAmounts(response.value, mintText);
+        if (total !== undefined) return total;
+      } catch {
+        continue;
+      }
+    }
+    return undefined;
   }
 
   async sendRawTransaction(raw: Uint8Array): Promise<string> {
@@ -217,4 +289,43 @@ export class RpcPool {
     }
     throw last instanceof Error ? last : new Error('rpc failed');
   }
+}
+
+function signerOf(tx: { transaction?: { message?: { accountKeys?: readonly unknown[] } } } | null): string | undefined {
+  const keys = tx?.transaction?.message?.accountKeys;
+  if (!keys) return undefined;
+  for (const key of keys) {
+    if (!key || typeof key !== 'object') continue;
+    const row = key as { signer?: boolean; pubkey?: { toBase58?: () => string } };
+    if (row.signer !== true || !row.pubkey || typeof row.pubkey.toBase58 !== 'function') continue;
+    return row.pubkey.toBase58();
+  }
+  return undefined;
+}
+
+function sumTokenAmounts(
+  rows: readonly { account: { data: { parsed?: unknown } } }[],
+  mint: string,
+): string | undefined {
+  let total = 0n;
+  let found = false;
+  for (const row of rows) {
+    const amount = mintAmount(row.account.data, mint);
+    if (amount === undefined) continue;
+    total += BigInt(amount);
+    found = true;
+  }
+  return found ? total.toString() : undefined;
+}
+
+function mintAmount(data: { parsed?: unknown }, mint: string): string | undefined {
+  const parsed = data.parsed;
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const info = (parsed as { info?: unknown }).info;
+  if (!info || typeof info !== 'object') return undefined;
+  const row = info as { mint?: unknown; tokenAmount?: { amount?: unknown } };
+  if (row.mint !== mint) return undefined;
+  const amount = row.tokenAmount?.amount;
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return undefined;
+  return amount;
 }
