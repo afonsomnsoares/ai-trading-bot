@@ -40,7 +40,8 @@ src/orchestrator.ts     one tick: exits first, then new candidates
 src/index.ts            wires the process and the live-mode gate
 src/cli.ts              kill, pause, resume
 src/statusServer.ts     loopback JSON for the dashboard
-dashboard/              React desk UI
+dashboard/              Paper Desk page (dashboard/index.html)
+dashboard/archive/      old React desk, not served
 data/                   journal and paper book (gitignored)
 runtime/KILL            sticky kill switch (gitignored)
 ```
@@ -62,7 +63,7 @@ npm run fixture:once
 
 `frontend-api-v3.pump.fun/coins` returns 404. The Pump source tries that configured URL and, on 404, 403, 429, or a 5xx, falls back to Jupiter Token API v2 `GET /tokens/v2/recent`, keeping only `launchpad: "pump.fun"`. Curve progress is read from the on-chain bonding-curve account when the RPC answers. Jupiter audit flags are not treated as revoked mint or freeze authority.
 
-A real paper session needs a private Solana RPC (Helius, QuickNode, Triton, or another endpoint you control). The public mainnet URL rate-limits `getAccountInfo` and `getTokenLargestAccounts`. Those fields then stay unknown, and the filter kills the mint. Set `SOLANA_RPC_URL`. Optional backups go in `SOLANA_RPC_FALLBACK_URLS` as a comma-separated list. There is no Geyser client. A premium `SOLANA_RPC_URL` is the supported way to read the chain faster. Mint authorities are cached for 10 minutes and LP owners for 5 minutes. Reads retry with backoff across the URL list. A broadcast is not retried after a timeout, because the first send may already have landed.
+A real paper session needs a private Solana RPC (Helius, QuickNode, Triton, or another endpoint you control). The public mainnet URL rate-limits `getAccountInfo` and `getTokenLargestAccounts`. Those fields then stay unknown, and the filter kills the mint. Set `SOLANA_RPC_URL`. Optional backups go in `SOLANA_RPC_FALLBACK_URLS` as a comma-separated list. There is no Geyser client, and one is not planned. The filters already fail closed when an account read is missing, and a premium `SOLANA_RPC_URL` is the supported way to read the chain faster. A Geyser stream would not approve a buy or replace those checks. Mint authorities are cached for 10 minutes and LP owners for 5 minutes. Reads retry with backoff across the URL list. A broadcast is not retried after a timeout, because the first send may already have landed.
 
 Held positions are re-priced every tick once the cached mark is older than `network.priceMaxAgeMs` (10 seconds). The price path is DexScreener, then Jupiter price v3. It does not wait for the mint to show up in scout again.
 
@@ -83,7 +84,7 @@ SOLANA_RPC_URL="https://mainnet.helius-rpc.com/?api-key=YOUR_KEY" npm run paper:
 
 ## Dashboard
 
-The UI lives in `dashboard/`. Until the status process answers, the page shows an empty paper book and says the feed is offline. It does not invent positions or a rising equity curve. `?sample=1` is the only way to see the built-in sample.
+The page is `dashboard/index.html`. Until the status process answers, it stays empty and offline. It does not invent positions or a rising equity curve. `?sample=1` is the only way to see the built-in sample.
 
 ```bash
 npm run status
@@ -91,11 +92,11 @@ npm run paper
 npm run dev --prefix dashboard
 ```
 
-Open http://127.0.0.1:5173. The status process only listens on `127.0.0.1:8787`. Vite proxies `/api` to it. `GET /api/health` is the same snapshot reduced to mode, control, failing sources, top kill rules, and pending transactions. The page shows that strip when any of those are present. The page opens `/api/events` for live snapshots and falls back to polling `/api/desk` every 2 seconds. Pause and kill from the page write the same `runtime/` files the trading loop already watches. The page does not clear a kill. Use `npm run reset-kill -- --i-mean-it` for that.
+Open http://127.0.0.1:5173. Sample data is http://127.0.0.1:5173/?sample=1. The status process only listens on `127.0.0.1:8787`. Vite proxies `/api` to it. The page loads `GET /api/desk` and then `GET /api/events`. Pause, Resume, and Kill post to `/api/control`. The first Kill click arms Confirm kill for 4 seconds. Reset kill deletes `runtime/KILL` and leaves the desk paused. `npm run reset-kill -- --i-mean-it` only deletes the kill file.
 
-Each tick that can mark every open position writes an `equity` journal line and stores the last price on the portfolio. The curve and unrealized PnL come from those marks. A missing price leaves that position unmarked instead of inventing a PnL.
+The live page shows day-start equity as the dashed line, `openedAt` in the Open column, and `lastMarkPriceUsd` as the current price. A missing mark stays "No price". Kill bars are the last 24 hours. A source that has been down for `alerts.sourceDegradedMs` shows as Degraded, with its last timing in milliseconds. While kill is active the banner names `freeze`, `stops`, or `flatten`.
 
-Paper mode is the default and is labeled in the header. If the config is `live`, the page shows a red warning that swaps can be prepared or broadcast. Live trading still needs the environment gates in the section below. The client is `dashboard/src/data/client.ts`.
+Paper mode is the default and is labeled in the header. If the config is `live`, the page shows a red warning that orders use real funds.
 
 ## Risk defaults
 
@@ -115,15 +116,15 @@ Edit `config/paper.example.json`. The process warns at startup when a value is l
 
 A corrupt portfolio file is not replaced with a fresh 10 SOL. Fix or delete it yourself.
 
-Paper fills worsen the spot price by `notional / liquidity`, plus the square of that ratio, so a thin pool is worse than a straight line. The result is still capped at 50%. Entries that would exceed the slippage cap do not fill. Stops still fill, and the journal says when impact was past the cap.
+Paper fills worsen the spot price by `notional / liquidity`, plus the square of that ratio. A pool under $1,000 also pays an extra 150 bps. The result is still capped at 50%. Entries that would exceed the slippage cap do not fill. Stops still fill, and the journal says when impact was past the cap.
 
-Bundle percent defaults to the largest holder's share of supply. That over-rejects whales and can miss a bundle of many small wallets. A same-slot cluster in the first 30 minutes, or an adjacent-slot cluster of wallets in the first 60 minutes, can only raise that figure. It cannot lower it. Coins younger than 60 minutes also spend one parsed-transaction read of at most 12 signatures so those wallets can be counted. Older coins skip that read. `require-source-field` still kills a mint with no bundle figure, including when our own cluster calculation did not produce one.
+Bundle percent defaults to the largest holder's share of supply. That over-rejects whales. A cluster of distinct fee payers can only raise that figure. The window is one slot, the next slot, or five adjacent slots, and only inside the first 60 minutes. Six or more wallets and at least 40 percent of the sample are required to raise it. The share is of at most 12 recent signatures, not of supply. Wallets that did not trade in that sample are invisible, and a bundle spread wider than five slots is invisible. Coins older than 60 minutes are not re-clustered. `require-source-field` fills a missing source field from the same sample when at least four points exist. A smaller sample stays unknown and is a kill. The cluster is not proof that those wallets share an owner.
 
-`filters.honeypot` defaults to off. `require`, and the `early` profile, quote 0.01 SOL of WSOL into the mint and then quote selling those tokens back. Nothing is signed or broadcast. Two Jupiter quote calls run only after the other hard rules pass. A missing quote or a return below half the probe is a kill. The extra latency is those two HTTP round trips.
+`filters.honeypot` is off on `conservative` unless set to `require`. `balanced` and `early` always probe, even when the flag says off. The probe quotes 0.01 SOL of WSOL into the mint and then quotes selling those tokens back. Nothing is signed or broadcast, and it is not an RPC call. The two Jupiter quotes run only after the other hard rules pass, so a mint that is already dead does not pay for them. A missing quote or a return below half the probe is a kill.
 
 A known drop in the dev wallet's balance penalizes the analyst score by at most 8 points. That is not a kill. Set `filters.devSoldKillPct` above zero if a drop of that size should kill, and remember that an unknown figure then kills too. The first balance is cached in `data/dev-balances.json` for 60 seconds so the desk does not reread it every tick. `risk.devSellDropPct` is separate: it can close an open position when the balance falls after entry.
 
-`risk.scoreSizing` defaults to off, so a passing score takes the profile cap. `linear` sizes from the minimum up to that cap as the score rises from `analyst.minScore` to 100. `risk.maxSameDevSol` defaults to 0. Above zero, open positions that share a dev wallet cannot exceed that much entry cost. `risk.trailTightenAfterPct` defaults to 0. Above zero, a trail that has already gained that much gives back `trailTightGivebackPct` instead of the wider trail.
+`risk.scoreSizing` defaults to off in the schema. `config/paper.example.json` sets `linear`, which sizes from the minimum up to the profile cap as the score rises from `analyst.minScore` to 100. The hard caps still apply. `risk.maxSameDevSol` defaults to 0. Above zero, open positions that share a dev wallet cannot exceed that much entry cost. `risk.maxSolByTag` defaults to an empty map. A key such as `"pumpfun": 0.3` caps open entry cost for that discovery source. Zero on a key blocks new buys of that source. `risk.trailTightenAfterPct` defaults to 0. Above zero, a trail that has already gained that much gives back `trailTightGivebackPct` instead of the wider trail.
 
 `filters.trustedLockerOwners` starts empty. Add a locker only after you have verified that owner yourself.
 
@@ -153,11 +154,21 @@ XAI_API_KEY=... npm run paper:ai
 
 The narrator stays optional and non-binding. Its prompt includes the score factors, filter notes or kill reasons, the risk size, the profile, the honeypot result, any dev-sold percent, and the model adjustment with its reason. That reason is also stored on the analyst line. Commentary that says "approved" is stored and ignored.
 
-`filters.minUniqueBuyers` defaults to 0 (off). When it is above 0, a missing unique-buyer count is a kill. `filters.socialSignals` is `off`, `observe`, or `score`. Observe records a link and does not score or kill on it. Score can nudge the analyst by at most 6 points and cannot kill or approve. `risk.smartMoneyFile` is an optional list of addresses, one per line, merged with `risk.smartMoneyWallets`. Bundle percent still drags the analyst score by at most 6 points. The clusters that can raise that percent are described above.
+`filters.minUniqueBuyers` defaults to 0 (off). When it is above 0, a missing unique-buyer count is a kill. `filters.socialSignals` is `off`, `observe`, or `score`. On `conservative`, off means off. On `balanced`, off means observe. On `early`, off means score. An explicit `observe` or `score` always wins. Observe records a link and does not score or kill on it. Score can nudge the analyst by at most 6 points and cannot kill or approve. `risk.smartMoneyFile` is an optional list of addresses, one per line, merged with `risk.smartMoneyWallets`. Bundle percent still drags the analyst score by at most 6 points.
+
+Profiles, copied from `config/paper.example.json`:
+
+| Profile | File | Curve | Honeypot | Social | Size |
+| --- | --- | --- | --- | --- | --- |
+| conservative | `config/paper.example.json` | killed until LP is proven | off unless `require` | off | full cap, linear score sizing |
+| balanced | `config/paper.balanced.example.json` | open once progress is at least 70% | always on | observe | 0.65 of the cap |
+| early | `config/paper.early.example.json` | open while the curve is in progress | always on | score | 0.4 of the cap, tighter bundle cap |
+
+Mint authority and freeze authority still kill in every profile. A known unlocked LP still kills. PumpPortal (`sources.pumpStream`) is on in these paper examples. Dev-sold tracking records a drop and penalizes the score. It kills only when `filters.devSoldKillPct` is above zero.
 
 ## Health and alerts
 
-Every `alerts.everyNTicks` (default 10) the process logs a health line and appends one to the journal: source errors, per-source timings, circuit-breaker state, the last RPC error with the URL reduced to its origin, open positions, and pending transactions. A source that fails three times is skipped for two minutes. If it is still open after `alerts.sourceDegradedMs` (default 2 minutes), the alert says how long it has been down. `GET /api/health` returns the same picture from the journal. The dashboard lists failing sources, how long a source has been failing, the top kill rules, and unsigned or unconfirmed transactions. `GET /api/journal` downloads the journal for offline analysis. The header shows the active profile: conservative, balanced, or early.
+Every `alerts.everyNTicks` (default 10) the process logs a health line and appends one to the journal: source errors, per-source timings, circuit-breaker state, the last RPC error with the URL reduced to its origin, open positions, and pending transactions. A source that fails three times is skipped for two minutes. If it is still open after `alerts.sourceDegradedMs` (default 2 minutes), the alert says how long it has been down. `GET /api/health` returns the same picture from the journal. The dashboard lists each source with its last latency, marks one Degraded after it has been down for several minutes, shows the top kill rules from the last 24 hours, and lists unsigned or unconfirmed transactions. `GET /api/journal` downloads the journal for offline analysis. The header shows the active profile: conservative, balanced, or early.
 
 `ALERT_WEBHOOK_URL` receives a JSON body with `content` and `text` on fills, a daily-loss block, the kill switch, and source or RPC failures on the health interval. A webhook failure does not stop the desk. Per-mint filter kills are not sent one by one.
 
@@ -188,7 +199,7 @@ npm run live
 npx tsx src/cli.ts clear-pending --mint <MINT> --config config/live.example.json --i-mean-it
 ```
 
-To broadcast, set `execution.signingMode` to `session-key` and provide `SOLANA_SIGNER_SECRET` in the environment (base58 or a JSON byte array). The key is never written into the repo or the logs. The process checks the kill switch again immediately before `sendRawTransaction`, then polls `getSignatureStatuses` until the signature is confirmed, the cluster rejects it, or `confirmTimeoutMs` elapses. The book changes only after confirmation. A timeout leaves the mint in `pendingConfirmations` and the next tick tries again. After `execution.pendingGiveUpMs` (default 10 minutes, zero waits forever) a signature that is still pending is dropped and journaled as failed. The book is not changed. Set `execution.bookWalletDelta` to true to book a confirmed buy from the wallet balance when that read returns a number. If the read fails, the book keeps the Jupiter quote. Drop a stuck signature by hand with:
+To broadcast, set `execution.signingMode` to `session-key` and provide `SOLANA_SIGNER_SECRET` in the environment (base58 or a JSON byte array). The key is never written into the repo or the logs. The process checks the kill switch again immediately before `sendRawTransaction`, then polls `getSignatureStatuses` until the signature is confirmed, the cluster rejects it, or `confirmTimeoutMs` elapses. The book changes only after confirmation. A timeout leaves the mint in `pendingConfirmations` and the next tick tries again. After `execution.pendingGiveUpMs` (default 10 minutes, zero waits forever) a signature that is still pending is dropped and journaled as failed. The book is not changed. `execution.bookWalletDelta` defaults to true. A confirmed buy stores the wallet token balance and keeps the quoted SOL cost, because this read does not see lamports leave. A balance below the quote is journaled as a partial fill. A balance of zero does not open a position. A confirmed sell stores the tokens that actually left. If only some left, SOL proceeds are scaled from the Jupiter quote and the position stays open for the rest. If the balance does not drop, the sell is not booked. A failed or missing read keeps the Jupiter quote. The balance is the whole wallet, so a mint the wallet already held is booked in full. Drop a stuck signature by hand with:
 
 ```bash
 npx tsx src/cli.ts clear-confirmation --signature <SIGNATURE> --config config/live.example.json --i-mean-it
@@ -199,6 +210,21 @@ Priority fees on the Jupiter swap default to `medium` for entries and `high` for
 If the process dies after journaling a live intent and before an execution line, the next start refuses to trade until you reconcile and clear that gap.
 
 `SOLANA_RPC_URL` overrides the RPC in the config file. The public mainnet endpoint will rate-limit this; use your own.
+
+Before `signingMode` is `session-key`:
+
+- The RPC is a private endpoint you control, not public mainnet.
+- `filters.honeypot` is `require`, or the profile is `balanced` or `early`, and a paper tick has already shown a clean round trip and a trap staying killed.
+- `execution.bookWalletDelta` is true, and a mocked confirmation where the wallet balance differs from the Jupiter quote has been checked.
+- `risk.onKill` is the mode you want. `flatten` does not sell a position that has no price.
+- The wallet holds only an amount you can lose. The bot books the whole token balance of a mint, not a delta from zero.
+- `npm test` and `npm run typecheck` pass on this checkout.
+
+## What is still an approximation
+
+Solid: mint authority, freeze authority, and a known LP burn or lock. Unknown on those is a kill. The honeypot result is two Jupiter quotes, not a signed swap. A confirmed live token amount is the wallet balance when that read returns a number.
+
+Approximate: bundle percent. The default is still the largest holder, raised only by a short sample of fee payers. It is not a share of supply and it is not proof of common ownership. Live SOL proceeds on a sell still start from the Jupiter quote, then scale when the token debit is partial. Paper impact is a model, including the extra charge on a pool under $1,000.
 
 ## Tests
 

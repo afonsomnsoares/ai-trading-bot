@@ -7,7 +7,7 @@ import { WSOL_MINT, type SecuritySnapshot, type TokenCandidate } from '../types.
 import { asRecord, looksLikeAddress, round, str } from '../util.js';
 import { applyFilters } from '../agents/filter.js';
 import { block0SniperPct } from './block0.js';
-import { correlatedBundle, earlySlotBundle, higherBundle, type FlowPoint } from './bundle.js';
+import { correlatedBundle, earlySlotBundle, higherBundle, measuredBundle, type FlowPoint } from './bundle.js';
 import { devHoldPct, devSoldPct, MemoryDevBook } from './devWallet.js';
 import { honeypotFromRoundTrip, honeypotRequired } from './honeypot.js';
 import { fetchDexScreenerToken } from './index.js';
@@ -129,7 +129,46 @@ export function mergeSnapshot(input: {
     devSoldPct: candidate.devSoldPct ?? hint?.devSoldPct,
     migrationReady: candidate.migrationReady ?? hint?.migrationReady ?? (bondingComplete === true && lpBurnedOrLocked === true),
     copyTradeHits: candidate.copyTradeHits ?? hint?.copyTradeHits,
+    tag: candidate.source,
   };
+}
+
+/**
+ * A same-slot or nearby-slot cluster can raise bundle percent. It cannot lower it.
+ * require-source-field fills a missing source field from the same sample when the raise rule did not fire.
+ */
+export function applyClusterBundle(
+  snapshot: SecuritySnapshot,
+  flow: readonly FlowPoint[],
+  mode: AppConfig['filters']['bundleMode'],
+): void {
+  const sameSlot = higherBundle(snapshot.bundlePct, earlySlotBundle(flow.map((point) => point.slot), snapshot.ageSec));
+  const adjacent = higherBundle(snapshot.bundlePct, correlatedBundle(flow, snapshot.ageSec));
+  const cluster = adjacent && (!sameSlot || adjacent.pct > sameSlot.pct) ? adjacent : sameSlot;
+  if (cluster) {
+    writeBundle(snapshot, cluster, flow, false);
+    return;
+  }
+  if (snapshot.bundlePct !== undefined || mode !== 'require-source-field') return;
+  const measured = measuredBundle(flow, snapshot.ageSec);
+  if (!measured) return;
+  writeBundle(snapshot, measured, flow, true);
+}
+
+function writeBundle(
+  snapshot: SecuritySnapshot,
+  cluster: { pct: number; slot: number; count: number; total: number },
+  flow: readonly FlowPoint[],
+  filled: boolean,
+): void {
+  snapshot.bundlePct = round(cluster.pct, 2);
+  const wallets = flow.some((point) => point.signer);
+  const basis = wallets
+    ? `cluster wallets: ${cluster.count} distinct of ${cluster.total} around slot ${cluster.slot}. Share of the sample, not of supply.`
+    : `same-slot early flow: ${cluster.count} of ${cluster.total} signatures in slot ${cluster.slot}. This is not a full bundle proof.`;
+  snapshot.bundleEvidence = filled
+    ? `own cluster calc because the source omitted bundle percent. ${basis}`
+    : `${basis} This can only raise bundle percent.`;
 }
 
 export class OnChainEnricher implements Enricher {
@@ -222,7 +261,7 @@ export class OnChainEnricher implements Enricher {
       curve,
       previousHolders: this.holders.get(candidate.mint),
     });
-    this.raiseBundle(snapshot, slots ?? [], flow ?? []);
+    applyClusterBundle(snapshot, flow && flow.length > 0 ? flow : (slots ?? []).map((slot) => ({ slot })), this.config.filters.bundleMode);
     if (slots !== undefined) {
       const sniperPct = block0SniperPct(slots);
       if (sniperPct !== undefined) snapshot.block0SniperPct = sniperPct;
@@ -243,19 +282,6 @@ export class OnChainEnricher implements Enricher {
     if (snapshot.devHoldPct !== undefined || !snapshot.devWallet) return;
     const pct = devHoldPct(snapshot.devBalanceRaw, snapshot.supplyRaw);
     if (pct !== undefined) snapshot.devHoldPct = pct;
-  }
-
-  /** Same-slot and adjacent-slot clusters can raise bundle percent. They cannot lower it. */
-  private raiseBundle(snapshot: SecuritySnapshot, slots: number[], flow: FlowPoint[]): void {
-    const sameSlot = higherBundle(snapshot.bundlePct, earlySlotBundle(slots, snapshot.ageSec));
-    const adjacent = higherBundle(snapshot.bundlePct, correlatedBundle(flow.length > 0 ? flow : slots.map((slot) => ({ slot })), snapshot.ageSec));
-    const cluster = adjacent && (!sameSlot || adjacent.pct > sameSlot.pct) ? adjacent : sameSlot;
-    if (!cluster) return;
-    snapshot.bundlePct = round(cluster.pct, 2);
-    const wallets = flow.some((point) => point.signer);
-    snapshot.bundleEvidence = wallets
-      ? `adjacent-slot wallets: ${cluster.count} of ${cluster.total} around slot ${cluster.slot}. This can only raise bundle percent.`
-      : `same-slot early flow: ${cluster.count} of ${cluster.total} signatures in slot ${cluster.slot}. This is not a full bundle proof.`;
   }
 
   private async readDevBalance(snapshot: SecuritySnapshot, mint: string, now: number): Promise<void> {

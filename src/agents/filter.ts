@@ -119,7 +119,7 @@ export function applyFilters(
     const progress = snap.bondingComplete ? 'complete' : `${Math.round(snap.bondingProgressPct)}%`;
     observations.push(`bonding curve ${progress}; this is not LP burn proof`);
   }
-  if (filters.socialSignals === 'observe') {
+  if (socialMode(filters) === 'observe') {
     observations.push(snap.socialNote ? 'social link noted; not a filter pass' : 'no social signal; not a kill');
   }
 
@@ -148,6 +148,19 @@ function curveNote(filters: AppConfig['filters']): string {
   if (filters.profile === 'early') return 'early profile allows the curve; LP burn is still unproven';
   if (filters.profile === 'balanced') return 'balanced profile allows this curve progress; LP burn is still unproven';
   return 'curve entry is allowed; LP burn is still unproven';
+}
+
+/**
+ * conservative is off unless the config says observe or score.
+ * balanced defaults to observe. early defaults to score.
+ * An explicit observe or score always wins, including on conservative.
+ * off on balanced or early means the profile default, not a hard off.
+ */
+export function socialMode(filters: AppConfig['filters']): 'off' | 'observe' | 'score' {
+  if (filters.socialSignals === 'observe' || filters.socialSignals === 'score') return filters.socialSignals;
+  if (filters.profile === 'early') return 'score';
+  if (filters.profile === 'balanced') return 'observe';
+  return 'off';
 }
 
 export function bundleCapFor(filters: AppConfig['filters']): number {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { analyze } from '../src/agents/analyst.js';
-import { applyFilters } from '../src/agents/filter.js';
+import { applyFilters, socialMode } from '../src/agents/filter.js';
 import { decideEntry, decideExits, flattenPositions, profilePositionCap } from '../src/agents/risk.js';
 import { loadConfig } from '../src/config.js';
 import { ControlPlane } from '../src/control.js';
@@ -10,9 +10,9 @@ import { reconcileConfirmations } from '../src/execution/executor.js';
 import { simulateFill } from '../src/execution/fills.js';
 import { emptyPortfolio } from '../src/portfolio.js';
 import { SourceBreaker } from '../src/sources/breaker.js';
-import { correlatedBundle, earlySlotBundle } from '../src/sources/bundle.js';
+import { BUNDLE_LIMITS, correlatedBundle, earlySlotBundle } from '../src/sources/bundle.js';
 import { devSoldPct, MemoryDevBook } from '../src/sources/devWallet.js';
-import { mergeSnapshot } from '../src/sources/enrich.js';
+import { applyClusterBundle, mergeSnapshot } from '../src/sources/enrich.js';
 import { fixtureCandidates } from '../src/sources/fixture.js';
 import { discoverAll } from '../src/sources/index.js';
 import { buildDeskSnapshot } from '../src/deskView.js';
@@ -39,8 +39,19 @@ describe('risk profiles', () => {
 
     const balancedEarly = applyFilters(candidate, open, { ...config.filters, profile: 'balanced', balancedMinProgressPct: 70 });
     assert.ok(balancedEarly.failures.some((failure) => failure.rule === 'lp_burned_or_locked'));
-    const balancedLate = applyFilters(candidate, { ...open, bondingProgressPct: 80 }, { ...config.filters, profile: 'balanced', balancedMinProgressPct: 70 });
+    const balancedLate = applyFilters(candidate, { ...open, bondingProgressPct: 80, honeypot: 'clean' }, { ...config.filters, profile: 'balanced', balancedMinProgressPct: 70 });
     assert.equal(balancedLate.failures.some((failure) => failure.rule === 'lp_burned_or_locked'), false);
+    assert.equal(balancedLate.failures.some((failure) => failure.rule === 'honeypot'), false);
+
+    const balancedMissing = applyFilters(candidate, { ...open, bondingProgressPct: 80 }, { ...config.filters, profile: 'balanced', honeypot: 'off' });
+    assert.ok(balancedMissing.failures.some((failure) => failure.rule === 'honeypot'));
+    const balancedTrap = applyFilters(candidate, { ...open, bondingProgressPct: 80, honeypot: 'trap' }, { ...config.filters, profile: 'balanced', honeypot: 'off' });
+    assert.ok(balancedTrap.failures.some((failure) => failure.rule === 'honeypot'));
+
+    assert.equal(socialMode({ ...config.filters, profile: 'conservative', socialSignals: 'off' }), 'off');
+    assert.equal(socialMode({ ...config.filters, profile: 'balanced', socialSignals: 'off' }), 'observe');
+    assert.equal(socialMode({ ...config.filters, profile: 'early', socialSignals: 'off' }), 'score');
+    assert.equal(socialMode({ ...config.filters, profile: 'conservative', socialSignals: 'score' }), 'score');
   });
 
   it('tightens the bundle cap and the position size for early, and sizes linearly when asked', () => {
@@ -99,6 +110,29 @@ describe('risk profiles', () => {
       blockReason: undefined,
     });
     assert.equal(rejected.approved, false);
+
+    const tagged = { ...config, risk: { ...config.risk, maxSolByTag: { pumpfun: 0.05 } } };
+    const sameTag = emptyPortfolio(10, NOW);
+    sameTag.positions.push(
+      position({
+        mint: 'OtherMint111111111111111111111111111111112',
+        tag: 'pumpfun',
+        entrySol: 0.04,
+      }),
+    );
+    const capped = decideEntry({
+      view: { ...view, score: 90 },
+      snap: { ...snap, tag: 'pumpfun' },
+      portfolio: sameTag,
+      equitySol: 10,
+      solPriceUsd: 150,
+      spendableSol: undefined,
+      config: tagged,
+      now: NOW,
+      entriesBlocked: false,
+      blockReason: undefined,
+    });
+    assert.equal(capped.approved, false);
   });
 });
 
@@ -119,6 +153,37 @@ describe('bundle clusters and dev sold', () => {
     assert.equal(hit?.slot, 10);
     assert.equal(earlySlotBundle(points.map((point) => point.slot), 600), undefined);
     assert.equal(correlatedBundle(points, 4_000), undefined);
+  });
+
+  it('kills many small wallets in one burst and fills a missing bundle field from that sample', () => {
+    const { candidate, snap } = passing();
+    const bundled = { ...snap, bundlePct: 3, largestHolderPct: 3, ageSec: 600 };
+    const small = Array.from({ length: 9 }, (_, index) => ({ slot: index < 6 ? 40 : 41, signer: `wallet-${index}` }));
+    applyClusterBundle(bundled, small, 'proxy-largest-holder');
+    assert.ok((bundled.bundlePct ?? 0) > 40);
+    assert.match(bundled.bundleEvidence ?? '', /9 distinct/);
+    const killed = applyFilters(candidate, bundled, { ...config.filters, profile: 'conservative', maxBundlePct: 20 });
+    assert.ok(killed.failures.some((failure) => failure.rule === 'max_bundle_pct'));
+
+    const measured = { ...snap, bundlePct: undefined, bundleEvidence: undefined, ageSec: 500 };
+    const mild = [
+      ...['a', 'b', 'c', 'd'].map((signer) => ({ slot: 10, signer })),
+      ...['e', 'f', 'g', 'h', 'i', 'j'].map((signer, index) => ({ slot: 80 + index * 10, signer })),
+    ];
+    applyClusterBundle(measured, mild, 'require-source-field');
+    assert.equal(measured.bundlePct, 40);
+    assert.match(measured.bundleEvidence ?? '', /own cluster calc/);
+    const underCap = applyFilters(candidate, measured, { ...config.filters, bundleMode: 'require-source-field' as const, maxBundlePct: 50 });
+    assert.equal(underCap.failures.some((failure) => failure.rule === 'max_bundle_pct'), false);
+    const overCap = applyFilters(candidate, measured, { ...config.filters, bundleMode: 'require-source-field' as const, maxBundlePct: 20 });
+    assert.ok(overCap.failures.some((failure) => failure.rule === 'max_bundle_pct'));
+
+    const unknown = { ...snap, bundlePct: undefined, ageSec: 500 };
+    applyClusterBundle(unknown, [], 'require-source-field');
+    assert.equal(unknown.bundlePct, undefined);
+    const stillKilled = applyFilters(candidate, unknown, { ...config.filters, bundleMode: 'require-source-field' as const });
+    assert.ok(stillKilled.failures.some((failure) => failure.rule === 'max_bundle_pct'));
+    assert.ok(BUNDLE_LIMITS.some((line) => line.includes('12 recent signatures')));
   });
 
   it('penalizes a known dev sale and kills only when the cap is enabled', () => {
@@ -159,6 +224,18 @@ describe('kill policy, confirmations, and sources', () => {
       assert.equal(flat.length, 1);
       assert.equal(flat[0]?.approved, true);
       if (flat[0]?.approved) assert.equal(flat[0].order.exitKind, 'flatten');
+      const blind = position({ mint: 'BlindMint111111111111111111111111111111111', symbol: 'BLIND' });
+      book.positions.push(blind);
+      const partial = flattenPositions({
+        portfolio: book,
+        marks: new Map([[held.mint, 1.2]]),
+        solPriceUsd: 150,
+        config,
+        now: NOW,
+      });
+      assert.equal(partial.length, 1);
+      assert.equal(partial[0]?.mint, held.mint);
+      assert.equal(book.positions.some((row) => row.symbol === 'BLIND'), true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -194,6 +271,12 @@ describe('kill policy, confirmations, and sources', () => {
     assert.equal(thick.ok, true);
     assert.equal(thin.ok, true);
     if (thick.ok && thin.ok) assert.ok(thin.fill.impactBps > thick.fill.impactBps);
+    const veryThin = simulateFill(fill(500));
+    assert.equal(veryThin.ok, true);
+    if (thin.ok && veryThin.ok) {
+      assert.ok(veryThin.fill.impactBps >= thin.fill.impactBps + 100);
+      assert.match(veryThin.note, /very thin pool/);
+    }
   });
 
   it('drops a pending signature after the give-up and opens a source circuit', async () => {

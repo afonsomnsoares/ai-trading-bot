@@ -96,7 +96,7 @@
     "devSellDropPct": 0,
     "earlySizeScale": 0.4,
     "balancedSizeScale": 0.65,
-    "scoreSizing": "off",
+    "scoreSizing": "linear",
     "maxSameDevSol": 0,
     "onKill": "freeze",
     "trailTightenAfterPct": 0,
@@ -121,7 +121,7 @@
     "submitVia": "rpc",
     "jitoBlockEngineUrl": "https://mainnet.block-engine.jito.wtf/api/v1/bundles",
     "jitoTipLamports": 10000,
-    "bookWalletDelta": false,
+    "bookWalletDelta": true,
     "pendingGiveUpMs": 600000
   },
   "narrator": {

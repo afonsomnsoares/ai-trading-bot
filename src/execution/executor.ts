@@ -4,15 +4,14 @@ import { PublicKey, SystemProgram, Transaction, type Keypair, type VersionedTran
 import bs58 from 'bs58';
 import type { AppConfig } from '../config.js';
 import type { ControlPlane } from '../control.js';
-import { applyBuy, applySell, findPosition, markDecisionUsed, markPending, partialSellRaw, savePortfolio } from '../portfolio.js';
 import type { ExecutionResult, PendingConfirmation, PortfolioState, RiskApproval, RiskDecision } from '../types.js';
-import { asRecord, errorMessage, str, uiFromRaw } from '../util.js';
+import { applyBuy, applySell, findPosition, markDecisionUsed, markPending, partialSellRaw, savePortfolio } from '../portfolio.js';
+import { asRecord, errorMessage, sleep, str, uiFromRaw } from '../util.js';
 import { simulateFill } from './fills.js';
-import { applyConfirmedFill, dropConfirmation, failedConfirmation, rememberConfirmation } from './confirm.js';
+import { applyConfirmedFill, bookingFromBalance, dropConfirmation, failedConfirmation, rememberConfirmation } from './confirm.js';
 import { chooseSubmit, sendJitoBundle, tipAccount } from './jito.js';
 import { buyAmountRaw, deserializeSwap, jupiterQuote, jupiterSwapTransaction, quoteMints } from './jupiter.js';
 import type { JsonClient } from '../net/http.js';
-import { sleep } from '../util.js';
 
 export interface ExecContext {
   now: number;
@@ -116,6 +115,7 @@ export class PaperExecutor implements Executor {
           entryTokenRaw: outcome.fill.tokenRaw,
           devWallet: approval.order.devWallet,
           devBalanceRaw: approval.order.devBalanceRaw,
+          tag: approval.order.tag,
         },
         outcome.fill.sol,
         approval.decisionId,
@@ -310,10 +310,8 @@ export class LiveExecutor implements Executor {
     const now = this.options.now?.() ?? Date.now();
     let result: ExecutionResult;
     if (state === 'confirmed') {
-      const wallet = await confirmedBuyRaw(pending, this.booking());
-      result = wallet
-        ? applyConfirmedFill(this.options.portfolio, pending, now, wallet)
-        : applyConfirmedFill(this.options.portfolio, pending, now);
+      const balance = await readTokenBalance(pending, this.booking());
+      result = bookConfirmed(this.options.portfolio, pending, now, balance);
       if (broadcastNote) result = { ...result, reason: `${result.reason}; ${broadcastNote}` };
     } else {
       result = failedConfirmation(pending, 'the cluster rejected the transaction; the book was not changed');
@@ -379,27 +377,39 @@ export async function reconcileConfirmations(
       results.push(failedConfirmation(pending, 'confirmation failed; the book was not changed'));
       continue;
     }
-    const wallet = await confirmedBuyRaw(pending, opts);
-    results.push(
-      wallet ? applyConfirmedFill(portfolio, pending, now, wallet) : applyConfirmedFill(portfolio, pending, now),
-    );
+    const balance = await readTokenBalance(pending, opts);
+    results.push(bookConfirmed(portfolio, pending, now, balance));
   }
   if (results.length > 0) await savePortfolio(portfolioPath, portfolio);
   return results;
 }
 
-async function confirmedBuyRaw(
+function bookConfirmed(
+  portfolio: PortfolioState,
+  pending: PendingConfirmation,
+  now: number,
+  balanceRaw: string | undefined,
+): ExecutionResult {
+  if (balanceRaw === undefined) return applyConfirmedFill(portfolio, pending, now);
+  const held = findPosition(portfolio, pending.mint);
+  const booked = bookingFromBalance(pending, held?.tokenRaw, balanceRaw);
+  if ('unchanged' in booked) return failedConfirmation(pending, booked.unchanged);
+  return applyConfirmedFill(portfolio, pending, now, booked.wallet);
+}
+
+/** Undefined means the quote stands: the flag is off, the reader is missing, or the read failed. */
+async function readTokenBalance(
   pending: PendingConfirmation,
   opts: WalletBooking | undefined,
-): Promise<{ tokenRaw: string } | undefined> {
-  if (!opts?.bookWalletDelta || pending.side !== 'buy') return undefined;
+): Promise<string | undefined> {
+  if (!opts?.bookWalletDelta) return undefined;
   const read = opts.tokenBalance;
   const owner = opts.owner;
   if (!read || !owner) return undefined;
   try {
     const raw = await read(owner, pending.mint);
     if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return undefined;
-    return { tokenRaw: raw };
+    return raw;
   } catch {
     return undefined;
   }
@@ -436,5 +446,6 @@ function pendingFrom(approval: RiskApproval, signature: string, outAmount: strin
     score: approval.order.score,
     devWallet: approval.order.devWallet,
     devBalanceRaw: approval.order.devBalanceRaw,
+    tag: approval.order.tag,
   };
 }

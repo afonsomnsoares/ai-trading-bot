@@ -33,10 +33,11 @@ export function simulateFill(request: FillRequest): FillOutcome {
   const liquidity = request.liquidityUsd && request.liquidityUsd > 0 ? request.liquidityUsd : undefined;
   const assumed = liquidity ?? Math.max(notionalUsd * 20, 1_000);
   const ratio = notionalUsd / assumed;
-  // The squared term charges thin pools more than a straight notional/liquidity line. Still capped at 50%.
-  const impact = Math.min(0.5, ratio + ratio * ratio);
+  // The squared term charges thin pools more than a straight line. Under $1,000, add 150 bps. Still capped at 50%.
+  const veryThin = liquidity !== undefined && liquidity < 1_000;
+  const impact = Math.min(0.5, ratio + ratio * ratio + (veryThin ? 0.015 : 0));
   const impactBps = Math.round(impact * 10_000) + (request.impactFloorBps ?? 0);
-  const thin = liquidity !== undefined && liquidity < 5_000 ? ' thin pool' : '';
+  const thin = veryThin ? ' very thin pool' : liquidity !== undefined && liquidity < 5_000 ? ' thin pool' : '';
   const assumedNote = liquidity === undefined ? ' liquidity was unknown, so a synthetic pool was used' : thin;
 
   if (request.purpose === 'entry' && impactBps > request.maxSlippageBps) {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { withAiAdjustment } from './ai/score.js';
 import { analyze } from './agents/analyst.js';
-import { applyFilters } from './agents/filter.js';
+import { applyFilters, socialMode } from './agents/filter.js';
 import { record } from './agents/logger.js';
 import type { NarrationBrief } from './agents/narrator.js';
 import { decideEntry, decideExits, flattenPositions } from './agents/risk.js';
@@ -204,7 +204,7 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
 }
 
 async function fillSocial(rt: Runtime, mint: string, snap: { socialScore?: number }): Promise<void> {
-  if (rt.config.filters.socialSignals !== 'score' || snap.socialScore !== undefined || !rt.searchX) return;
+  if (socialMode(rt.config.filters) !== 'score' || snap.socialScore !== undefined || !rt.searchX) return;
   try {
     const posts = await rt.searchX(mint);
     const scored = socialScoreFromPosts(posts);
@@ -268,7 +268,7 @@ export async function processCandidate(
     rt.config.analyst,
     rt.config.risk.smartMoneyWallets,
     now,
-    rt.config.filters.socialSignals,
+    socialMode(rt.config.filters),
   );
   if (rt.adjustScore) {
     try {

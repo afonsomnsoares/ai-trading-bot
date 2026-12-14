@@ -122,6 +122,8 @@ export interface SecuritySnapshot {
   devSoldPct?: number;
   migrationReady?: boolean;
   copyTradeHits?: number;
+  /** Discovery source. Used only as an optional exposure tag. */
+  tag?: string;
 }
 
 export interface FilterFailure {
@@ -171,6 +173,7 @@ export interface OrderIntent {
   exitKind?: 'stop' | 'trail' | 'take-profit' | 'timer' | 'dev-sell' | 'flatten';
   devWallet?: string;
   devBalanceRaw?: string;
+  tag?: string;
 }
 
 export type RiskDecision =
@@ -240,6 +243,8 @@ export interface Position {
   devWallet?: string;
   /** Dev token balance observed at entry. A later drop can arm a dev-sell exit. */
   devBalanceRaw?: string;
+  /** Discovery source, copied from the order so later buys can share a cap. */
+  tag?: string;
 }
 
 /** A live transaction that has been broadcast and is not in the book yet. */
@@ -261,6 +266,7 @@ export interface PendingConfirmation {
   score: number | null;
   devWallet?: string;
   devBalanceRaw?: string;
+  tag?: string;
 }
 
 export interface PortfolioState {

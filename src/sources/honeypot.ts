@@ -10,10 +10,14 @@ export function honeypotFromRoundTrip(input: { spentRaw: string; soldRaw: string
   return sold * 2n < spent ? 'trap' : 'clean';
 }
 
-/** Early profile always probes. Other profiles probe only when the config asks. */
+/**
+ * Balanced and early always probe, even when the flag says off.
+ * Conservative probes only when the flag is require.
+ * The probe is two Jupiter quotes of 0.01 SOL. It is not an RPC call, and it is skipped when another hard rule already fails.
+ */
 export function honeypotRequired(filters: {
   honeypot: 'off' | 'require';
   profile: 'conservative' | 'balanced' | 'early';
 }): boolean {
-  return filters.honeypot === 'require' || filters.profile === 'early';
+  return filters.honeypot === 'require' || filters.profile === 'balanced' || filters.profile === 'early';
 }

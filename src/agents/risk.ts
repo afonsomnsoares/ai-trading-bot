@@ -74,6 +74,13 @@ export function decideEntry(input: EntryInput): RiskDecision {
       .reduce((total, position) => total + position.entrySol, 0);
     size = Math.min(size, config.risk.maxSameDevSol - used);
   }
+  const tagCap = snap.tag ? config.risk.maxSolByTag[snap.tag] : undefined;
+  if (tagCap !== undefined && snap.tag) {
+    const used = portfolio.positions
+      .filter((position) => position.tag === snap.tag)
+      .reduce((total, position) => total + position.entrySol, 0);
+    size = Math.min(size, tagCap - used);
+  }
   size = round(size, 9);
   if (!(size >= config.risk.minPositionSol)) {
     return reject([`sized ${size} SOL is under the minimum ${config.risk.minPositionSol}`]);
@@ -115,6 +122,7 @@ export function decideEntry(input: EntryInput): RiskDecision {
       tokenRaw: null,
       devWallet: snap.devWallet,
       devBalanceRaw: snap.devBalanceRaw,
+      tag: snap.tag,
     },
   };
 }
@@ -131,7 +139,7 @@ export interface ExitInput {
 
 type ExitKind = 'stop' | 'trail' | 'take-profit' | 'timer' | 'dev-sell' | 'flatten';
 
-/** Full sell of every marked position. Pending confirmations are left alone. */
+/** Full sell of every marked position. A missing price, or a pending confirmation, is left open. */
 export function flattenPositions(input: ExitInput): RiskDecision[] {
   const decisions: RiskDecision[] = [];
   if (!(input.solPriceUsd > 0)) return decisions;

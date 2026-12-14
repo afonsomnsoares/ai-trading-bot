@@ -30,6 +30,8 @@ export interface OpenPositionRow {
   pnlSol: number | null;
   pnlPct: number | null;
   stopLossPct: number;
+  openedAt: number;
+  lastMarkPriceUsd: number | null;
 }
 
 export interface ClosedTradeRow {
@@ -57,6 +59,9 @@ export interface SourceHealth {
   source: string;
   ok: boolean;
   detail: string;
+  latencyMs?: number;
+  /** True when this source has been failing for at least the degraded window. */
+  degraded?: boolean;
 }
 
 export interface PendingRow {
@@ -70,6 +75,8 @@ export interface DeskSnapshot {
   mode: DeskMode;
   control: DeskControl;
   equitySol: number | null;
+  /** Day-start equity from the book. This is the dashed line. Null when there is no book. */
+  startingEquitySol: number | null;
   dailyPnlSol: number | null;
   /** Mark when every open position has a last price. Otherwise cost, or cash when flat. */
   equityBasis: 'mark' | 'cost' | 'cash';
@@ -132,6 +139,7 @@ export function buildDeskSnapshot(input: {
     mode: input.mode,
     control: input.control,
     equitySol: equity?.equity ?? null,
+    startingEquitySol: input.portfolio ? input.portfolio.dayStartEquitySol : null,
     dailyPnlSol: daily,
     equityBasis: equity?.basis ?? 'cash',
     equityHistory: equityHistory(lines),
@@ -140,7 +148,7 @@ export function buildDeskSnapshot(input: {
     positions,
     closed: closed.slice(-8).reverse(),
     metrics: metricsOf(closed, lines, positions, equity?.equity ?? null, input.now),
-    killSummary: killSummary(lines),
+    killSummary: killSummary(lines, input.now),
     sourceHealth: sourceHealth(lines, input.now, input.sourceDegradedMs ?? 120_000),
     pending: pendingRows(input.portfolio, symbols),
     profile: input.profile ?? 'conservative',
@@ -373,6 +381,8 @@ function markedPosition(
     pnlSol: null,
     pnlPct: null,
     stopLossPct: position.stopLossPct,
+    openedAt: position.openedAt,
+    lastMarkPriceUsd: position.lastMarkPriceUsd !== undefined && position.lastMarkPriceUsd > 0 ? position.lastMarkPriceUsd : null,
   };
   const mark = position.lastMarkPriceUsd;
   if (mark === undefined || !(mark > 0) || solPriceUsd === undefined || !(solPriceUsd > 0) || !(position.entrySol > 0)) {
@@ -426,10 +436,13 @@ function equityOf(portfolio: PortfolioState | null): { equity: number; basis: 'm
   return { equity: portfolio.cashSol + cost, basis: cost > 0 ? 'cost' : 'cash' };
 }
 
-function killSummary(lines: JournalLine[]): KillCount[] {
+function killSummary(lines: JournalLine[], now: number): KillCount[] {
+  const cutoff = now - 24 * 60 * 60 * 1000;
   const counts = new Map<string, number>();
   for (const line of lines) {
     if (line.type !== 'filter' || line.payload?.decision !== 'kill') continue;
+    const at = Date.parse(text(line.at) ?? '');
+    if (!Number.isFinite(at) || at < cutoff) continue;
     const failures = Array.isArray(line.payload.failures) ? line.payload.failures : [];
     for (const failure of failures) {
       const rule = text(record(failure)?.rule) ?? 'unknown';
@@ -455,21 +468,39 @@ function sourceHealth(lines: JournalLine[], now: number, degradedMs: number): So
   const timings = Array.isArray(scout?.payload?.timings) ? scout.payload.timings : [];
   if (!scout) return rows;
   if (errors.length === 0) {
-    rows.push({ source: 'scout', ok: true, detail: 'Last scout reported no source errors.' });
+    if (timings.length === 0) {
+      rows.push({ source: 'scout', ok: true, detail: 'Last scout reported no source errors.' });
+      return rows;
+    }
+    for (const timing of timings) {
+      const item = record(timing);
+      const source = text(item?.source) ?? 'source';
+      const latencyMs = typeof item?.ms === 'number' ? item.ms : undefined;
+      rows.push({
+        source,
+        ok: item?.ok !== false,
+        detail: latencyMs !== undefined ? `${latencyMs}ms.` : 'No timing recorded.',
+        ...(latencyMs !== undefined ? { latencyMs } : {}),
+      });
+    }
     return rows;
   }
   for (const error of errors) {
     const item = record(error);
     const source = text(item?.source) ?? 'source';
     const timing = timings.find((row) => text(record(row)?.source) === source);
-    const ms = typeof record(timing)?.ms === 'number' ? ` ${record(timing)?.ms}ms.` : '';
+    const latencyMs = typeof record(timing)?.ms === 'number' ? (record(timing)?.ms as number) : undefined;
+    const ms = latencyMs !== undefined ? ` ${latencyMs}ms.` : '';
     const since = failingSince(scouts, source);
     const elapsed = since ? now - Date.parse(since) : 0;
-    const degraded = Number.isFinite(elapsed) && elapsed >= degradedMs ? ` Degraded for ${Math.max(1, Math.round(elapsed / 60_000))} min.` : '';
+    const degraded = Number.isFinite(elapsed) && elapsed >= degradedMs;
+    const degradedNote = degraded ? ` Degraded for ${Math.max(1, Math.round(elapsed / 60_000))} min.` : '';
     rows.push({
       source,
       ok: false,
-      detail: `${text(item?.message) ?? 'source failed'}.${ms}${degraded}`.replace('..', '.'),
+      detail: `${text(item?.message) ?? 'source failed'}.${ms}${degradedNote}`.replace('..', '.'),
+      ...(latencyMs !== undefined ? { latencyMs } : {}),
+      ...(degraded ? { degraded: true } : {}),
     });
   }
   return rows;

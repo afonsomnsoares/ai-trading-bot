@@ -114,8 +114,8 @@ export const configSchema = z
       maxTokenAgeSec: z.number().positive(),
       /**
        * proxy-largest-holder uses the biggest wallet as a stand-in for bundle %.
-       * It over-rejects whales and can miss many small bundled wallets.
-       * require-source-field kills the token unless a source supplied bundlePct.
+       * It over-rejects whales. A same-slot or nearby-slot cluster of distinct wallets can only raise it.
+       * require-source-field uses that cluster when the source omitted bundlePct. A sample that is too small stays unknown and is a kill.
        */
       bundleMode: z.enum(['proxy-largest-holder', 'require-source-field']),
       denylist: z.array(z.string()),
@@ -170,6 +170,11 @@ export const configSchema = z
       /** Zero disables. Above zero, positions that share a dev wallet cannot exceed this entry cost. */
       maxSameDevSol: z.number().nonnegative().default(0),
       /**
+       * Optional SOL cap keyed by discovery source (pumpfun, raydium, and so on).
+       * An empty map disables it. A present key caps open entry cost for that tag. Zero blocks new buys of that tag.
+       */
+      maxSolByTag: z.record(z.string(), z.number().nonnegative()).default({}),
+      /**
        * freeze: no buys and no stops. Positions stay open.
        * stops: no new buys. Stops, trails, and the other exits still run.
        * flatten: no new buys. Each marked position is sent as a full sell.
@@ -200,8 +205,11 @@ export const configSchema = z
       submitVia: z.enum(['rpc', 'jito']).default('rpc'),
       jitoBlockEngineUrl: z.string().url().default('https://mainnet.block-engine.jito.wtf/api/v1/bundles'),
       jitoTipLamports: z.number().int().min(0).max(100_000_000).default(10_000),
-      /** When true, a confirmed live fill prefers the wallet balance over the Jupiter quote. */
-      bookWalletDelta: z.boolean().default(false),
+      /**
+       * When true, a confirmed live fill reads the wallet token balance.
+       * A read failure keeps the Jupiter quote. A zero balance does not book a fill.
+       */
+      bookWalletDelta: z.boolean().default(true),
       /**
        * How long a broadcast may stay pending before the desk drops it without booking a fill.
        * Zero waits until the signature confirms, fails, or is cleared by hand.

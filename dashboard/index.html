@@ -109,7 +109,7 @@ var tints=['rgba(123,92,214,.25)','rgba(240,138,60,.28)','rgba(240,167,176,.38)'
 var names=['Bird','Crab','Owl','Horned guard','Hare','Snail'];
 var roles=['Watches new mints','Applies the hard kills','Scores what survived the filter','The only stage that can approve a buy','Fills and watches stops','Writes the journal'];
 var agentOrder=['scout','filter','analyst','risk','executor','logger'];
-var book={equity:null,realized:null,unrealized:null,series:[],positions:[],journal:[],kills:[],sources:[],pending:null,onKill:'freeze',agents:[]};
+var book={equity:null,starting:null,realized:null,unrealized:null,series:[],positions:[],journal:[],kills:[],sources:[],pending:null,onKill:'freeze',agents:[]};
 function creature(i){
 var K='#15130f',e=function(x,y,r){return `<circle cx='${x}' cy='${y}' r='${r}' fill='#fff'/><circle cx='${x+.5}' cy='${y}' r='${r*.5}' fill='${K}'/>`};
 var pts=[];for(var k=0;k<16;k++){var a=k*Math.PI/8,r=k%2?15:23;pts.push((32+r*Math.cos(a)).toFixed(1)+','+(36+r*Math.sin(a)).toFixed(1))}
@@ -141,13 +141,13 @@ h+='<header><div class="brand"><div class="logo">P</div><h1>Paper Desk</h1><span
 h+='<div class="chips"><span class="chip '+runCls+'"><i></i>'+runLbl+'</span><span class="chip '+conn[1]+'"><i></i>'+conn[0]+'</span></div>';
 h+='<div class="ctrls"><button data-a="pause"'+(S.kill||S.run==='paused'?' disabled':'')+'>Pause</button><button data-a="resume"'+(S.kill||S.run==='running'?' disabled':'')+'>Resume</button>'+(S.kill?'<button data-a="reset">Reset kill</button>':'<button class="btn-kill'+(S.armed?' arm':'')+'" data-a="kill">'+(S.armed?'Confirm kill':'Kill')+'</button>')+'</div></header>';
 if(live)h+='<div class="banner b-live" role="alert"><b>LIVE MODE.</b> Orders use real funds. Check the numbers below before you resume.</div>';
-if(S.kill)h+='<div class="banner b-kill" role="alert"><b>Kill is active.</b> All buying stopped. '+(SAMPLE?killReason:killPolicy())+' The kill file stays in place until you reset it.</div>';
+if(S.kill)h+='<div class="banner b-kill" role="alert"><b>Kill is active ('+esc(book.onKill||'freeze')+').</b> '+(SAMPLE&&killReason?esc(killReason)+' ':'')+killPolicy()+' The kill file stays in place until you reset it.</div>';
 else if(S.run==='paused')h+='<div class="banner b-pause"><b>Paused.</b> New buys are blocked. Stops and trailing exits keep running.</div>';
 if(srcBad&&S.feed)h+='<div class="banner b-src">Some data sources are failing. The desk keeps running on the others, so check Health.</div>';
 return h}
 function killPolicy(){
-if(book.onKill==='flatten')return 'Marked positions are sent as full sells.';
-if(book.onKill==='stops')return 'Stops still run.';
+if(book.onKill==='flatten')return 'Marked positions are sent as full sells. A position with no price stays open.';
+if(book.onKill==='stops')return 'New buys are blocked. Stops still run.';
 return 'Buys and stops are halted, and open positions stay open.'}
 function renderSample(){
 var h=headerHtml();
@@ -185,13 +185,22 @@ function tone(value){return value>0?'up':value<0?'down':''}
 function liveChart(){
 if(!S.feed)return '<div class="empty chart"><div><b>Equity data not available</b><br>The feed is offline, so no equity curve is shown. Nothing is estimated.</div></div>';
 if(book.series.length<2)return '<div class="empty chart"><div><b>Equity curve not available</b><br>The book has no marked history yet. Nothing is estimated.</div></div>';
-var W=700,H=200,mn=Math.min.apply(null,book.series),mx=Math.max.apply(null,book.series);
+var W=700,H=200,vals=book.series.slice();
+if(typeof book.starting==='number')vals.push(book.starting);
+var mn=Math.min.apply(null,vals),mx=Math.max.apply(null,vals);
 if(mn===mx){mn-=0.05;mx+=0.05}
 else {var pad=(mx-mn)*0.12;mn-=pad;mx+=pad}
 var p=book.series.map(function(v,i){return [i/(book.series.length-1)*W,H-(v-mn)/(mx-mn)*(H-16)-8]});
 var l=p.map(function(a,i){return (i?'L':'M')+a[0].toFixed(1)+' '+a[1].toFixed(1)}).join(' ');
+var dash='';
+var note='Marked equity from the journal. Starting capital is unknown, so no dashed line is drawn.';
+if(typeof book.starting==='number'){
+var y0=H-(book.starting-mn)/(mx-mn)*(H-16)-8;
+dash='<line x1="0" x2="'+W+'" y1="'+y0.toFixed(1)+'" y2="'+y0.toFixed(1)+'" stroke="#15130f" stroke-opacity=".3" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>';
+note='Dashed line: starting capital, '+book.starting.toFixed(2)+' SOL.';
+}
 var label='Equity'+(book.equity==null?'':' at '+book.equity.toFixed(2)+' SOL');
-return '<div class="chart"><svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" role="img" aria-label="'+esc(label)+'"><path d="'+l+' L'+W+' '+H+' L0 '+H+'Z" fill="#c6f432" fill-opacity=".35"/><path d="'+l+'" fill="none" stroke="#15130f" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div><div class="mute" style="font-size:12px;margin-top:4px">Marked equity from the journal. Starting capital is not estimated.</div>'}
+return '<div class="chart"><svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" role="img" aria-label="'+esc(label)+'"><path d="'+l+' L'+W+' '+H+' L0 '+H+'Z" fill="#c6f432" fill-opacity=".35"/>'+dash+'<path d="'+l+'" fill="none" stroke="#15130f" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div><div class="mute" style="font-size:12px;margin-top:4px">'+note+'</div>'}
 function sourceLabel(name){
 var key=String(name||'').toLowerCase();
 var labels={dexscreener:'DexScreener',pumpfun:'Pump.fun',pump:'Pump.fun',raydium:'Raydium',geckoterminal:'GeckoTerminal',gecko:'GeckoTerminal',rpc:'RPC',pumpstream:'Pump stream',scout:'Scout'};
@@ -230,17 +239,18 @@ if(S.feed){
 h+='<div class="kpis"><div class="kpi"><b>'+(book.equity==null?'Unknown':book.equity.toFixed(2)+' SOL')+'</b><span>Book value</span></div>';
 h+='<div class="kpi"><b class="'+tone(book.realized)+'">'+solAmt(book.realized,true)+'</b><span>Realized PnL</span></div>';
 h+='<div class="kpi"><b class="'+tone(book.unrealized)+'">'+solAmt(book.unrealized,true)+'</b><span>Unrealized PnL</span></div>';
-h+='<div class="kpi"><b>Unknown</b><span>Starting capital</span></div></div>';
+h+='<div class="kpi"><b>'+(book.starting==null?'Unknown':book.starting.toFixed(2)+' SOL')+'</b><span>Starting capital</span></div></div>';
 }
 h+=liveChart()+'</section>';
 h+='<section class="card span4"><h2>System health</h2>';
 var rows=S.feed?book.sources:[{source:'DexScreener',ok:null},{source:'Pump.fun',ok:null},{source:'Raydium',ok:null},{source:'GeckoTerminal',ok:null},{source:'RPC',ok:null}];
 if(S.feed&&rows.length===0)h+='<div class="src"><span>Sources</span><span class="chip">Unknown</span></div>';
 rows.forEach(function(row){
-var st=!S.feed||row.ok==null?'unknown':row.ok?'ok':'down';
-var c=st==='ok'?'c-paper':st==='down'?'c-bad':'';
-var t=st==='ok'?'OK':st==='down'?'Failing':'Unknown';
-h+='<div class="src"><span>'+esc(S.feed?sourceLabel(row.source):row.source)+'</span><span class="chip '+c+'">'+t+'</span></div>';
+var st=!S.feed||row.ok==null?'unknown':row.ok?'ok':row.degraded?'degraded':'down';
+var c=st==='ok'?'c-paper':st==='degraded'?'c-warn':st==='down'?'c-bad':'';
+var t=st==='ok'?'OK':st==='degraded'?'Degraded':st==='down'?'Failing':'Unknown';
+var lag=S.feed&&typeof row.latencyMs==='number'?' '+row.latencyMs+'ms':'';
+h+='<div class="src"><span>'+esc(S.feed?sourceLabel(row.source):row.source)+lag+'</span><span class="chip '+c+'">'+t+'</span></div>';
 });
 h+='<div class="src"><span>Open positions</span><b>'+(S.feed?book.positions.length:'Unknown')+'</b></div>';
 h+='<div class="src"><span>Pending transactions</span><b>'+(S.feed?book.pending:'Unknown')+'</b></div>';
@@ -262,15 +272,17 @@ if(!S.feed)h+='<div class="empty">Live prices are unavailable. Entry data is kep
 h+='<div class="scroll"><table><thead><tr><th>Token</th><th>Size</th><th>Entry</th><th>Current</th><th>PnL</th><th>Stop / trail</th><th>Open</th></tr></thead><tbody>';
 if(book.positions.length===0)h+='<tr><td colspan="7" class="mute" style="text-align:center;padding:28px 10px">No open positions</td></tr>';
 book.positions.forEach(function(p){
-var priced=S.feed&&p.pnlPct!=null&&isFinite(p.entryPriceUsd);
-var current=priced?p.entryPriceUsd*(1+p.pnlPct/100):null;
+var mark=S.feed&&typeof p.lastMarkPriceUsd==='number'&&p.lastMarkPriceUsd>0?p.lastMarkPriceUsd:null;
+var priced=mark!=null&&p.pnlPct!=null&&isFinite(p.entryPriceUsd);
+var current=mark;
 var near=priced&&p.stopLossPct>0&&p.pnlPct<0&&p.pnlPct<=-p.stopLossPct+5;
 var stop=isFinite(p.stopLossPct)?'Stop −'+Math.round(p.stopLossPct)+'%':'Stop unknown';
 if(priced){
 var gap=p.pnlPct+p.stopLossPct;
 stop+=gap<0?' · past stop':' · '+Math.max(0,gap).toFixed(0)+'% away';
 }
-h+='<tr class="'+(current==null?'nop':near?'risk':'')+'"><td><b>'+esc(p.symbol?(/\$/.test(p.symbol)?p.symbol:'$'+p.symbol):'Unnamed token')+'</b><small>'+esc(shortMint(p.mint))+'</small></td><td>'+esc(p.sizeSol)+' SOL</td><td>'+priceText(p.entryPriceUsd)+'</td><td>'+(current==null?'<span class="tag">No price</span>':priceText(current))+'</td><td>'+(current==null||p.pnlPct==null?'<span class="mute">Unknown</span>':'<b class="'+(p.pnlPct>=0?'up':'down')+'">'+(p.pnlPct>=0?'+':'')+p.pnlPct.toFixed(1)+'%</b>')+'</td><td>'+esc(stop)+(near?' <span class="tag down">Near stop</span>':'')+'</td><td>Unknown</td></tr>';
+var opened=typeof p.openedAt==='number'?rel(new Date(p.openedAt).toISOString()):'Unknown';
+h+='<tr class="'+(current==null?'nop':near?'risk':'')+'"><td><b>'+esc(p.symbol?(/\$/.test(p.symbol)?p.symbol:'$'+p.symbol):'Unnamed token')+'</b><small>'+esc(shortMint(p.mint))+'</small></td><td>'+esc(p.sizeSol)+' SOL</td><td>'+priceText(p.entryPriceUsd)+'</td><td>'+(current==null?'<span class="tag">No price</span>':priceText(current))+'</td><td>'+(current==null||p.pnlPct==null?'<span class="mute">Unknown</span>':'<b class="'+(p.pnlPct>=0?'up':'down')+'">'+(p.pnlPct>=0?'+':'')+p.pnlPct.toFixed(1)+'%</b>')+'</td><td>'+esc(stop)+(near?' <span class="tag down">Near stop</span>':'')+'</td><td>'+esc(opened)+'</td></tr>';
 });
 h+='</tbody></table></div></section>';
 h+='<section class="card span8"><h2>Activity</h2><ul class="j">';
@@ -279,8 +291,8 @@ book.journal.forEach(function(row){
 h+='<li><details'+(S.open===row.id?' open':'')+' data-i="'+esc(row.id)+'"><summary><time>'+esc(row.time)+'</time><span class="ty t-'+row.type+'">'+row.pill+'</span><span><b>'+esc(row.title)+'</b> <span class="mute">'+esc(row.sub)+'</span></span></summary><div class="d">'+esc(row.detail)+'</div></details></li>';
 });
 h+='</ul></section>';
-h+='<section class="card span4"><h2>Kills recorded</h2>';
-if(book.kills.length===0)h+='<p class="mute">No kills recorded yet.</p>';
+h+='<section class="card span4"><h2>Kills in the last 24h</h2>';
+if(book.kills.length===0)h+='<p class="mute">No kills in the last 24h.</p>';
 var maxKill=book.kills.reduce(function(best,row){return Math.max(best,row[1])},1);
 book.kills.forEach(function(row){h+='<div class="bar"><span>'+esc(row[0])+'</span><div><i style="width:'+(row[1]/maxKill*100)+'%"></i></div><b>'+row[1]+'</b></div>'});
 h+='<p class="mute" style="font-size:12.5px;margin:10px 0 0">Mint authority and LP checks remove most candidates before the Analyst sees them.</p></section>';
@@ -300,6 +312,7 @@ S.run=desk.control==='paused'?'paused':'running';
 S.feed=true;
 book.onKill=desk.onKill||'freeze';
 book.equity=typeof desk.equitySol==='number'?desk.equitySol:null;
+book.starting=typeof desk.startingEquitySol==='number'?desk.startingEquitySol:null;
 var closed=Array.isArray(desk.closed)?desk.closed:[];
 book.realized=closed.every(function(trade){return typeof trade.pnlSol==='number'})?closed.reduce(function(sum,trade){return sum+trade.pnlSol},0):null;
 var positions=Array.isArray(desk.positions)?desk.positions:[];

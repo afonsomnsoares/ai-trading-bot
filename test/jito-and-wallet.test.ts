@@ -7,7 +7,7 @@ import { Keypair, SystemProgram, Transaction, TransactionMessage, VersionedTrans
 import bs58 from 'bs58';
 import { loadConfig } from '../src/config.js';
 import { ControlPlane } from '../src/control.js';
-import { applyConfirmedFill } from '../src/execution/confirm.js';
+import { applyConfirmedFill, PARTIAL_BUY_BOOKED, PARTIAL_SELL_BOOKED, WALLET_UNCHANGED } from '../src/execution/confirm.js';
 import { LiveExecutor, reconcileConfirmations } from '../src/execution/executor.js';
 import { chooseSubmit, jitoTipAccounts, sendJitoBundle, tipAccount } from '../src/execution/jito.js';
 import { emptyPortfolio } from '../src/portfolio.js';
@@ -161,10 +161,16 @@ describe('wallet delta booking', () => {
     assert.equal(quotedFill.reason, QUOTE_REASON);
 
     const booked = emptyPortfolio(10, 1);
-    const bookedFill = applyConfirmedFill(booked, pendingBuy('1000000'), 2, { tokenRaw: '2500' });
+    const bookedFill = applyConfirmedFill(booked, pendingBuy('1000000'), 2, { tokenRaw: '2500', partial: true });
     assert.equal(booked.positions[0]?.tokenRaw, '2500');
     assert.equal(booked.positions[0]?.entryTokenRaw, '2500');
-    assert.equal(bookedFill.reason, WALLET_REASON);
+    assert.equal(booked.positions[0]?.entrySol, 0.25);
+    assert.equal(bookedFill.reason, PARTIAL_BUY_BOOKED);
+
+    const full = emptyPortfolio(10, 1);
+    const fullFill = applyConfirmedFill(full, pendingBuy('1000000'), 2, { tokenRaw: '1000000' });
+    assert.equal(full.positions[0]?.tokenRaw, '1000000');
+    assert.equal(fullFill.reason, WALLET_REASON);
   });
 
   it('books a confirmed buy from the wallet balance inside LiveExecutor', async () => {
@@ -179,8 +185,9 @@ describe('wallet delta booking', () => {
     });
     const result = await executor.execute(approval(), context());
     assert.equal(result.status, 'filled');
-    assert.equal(result.reason, WALLET_REASON);
+    assert.equal(result.reason, PARTIAL_BUY_BOOKED);
     assert.equal(portfolio.positions[0]?.tokenRaw, '4242');
+    assert.equal(portfolio.positions[0]?.entrySol, 0.25);
     assert.deepEqual(reads, [{ owner: signer.publicKey.toBase58(), mint: MINT }]);
   });
 
@@ -242,7 +249,7 @@ describe('wallet delta booking', () => {
       tokenBalance: async () => '77',
     });
     assert.equal(booked.positions[0]?.tokenRaw, '77');
-    assert.equal(bookedResult[0]?.reason, WALLET_REASON);
+    assert.equal(bookedResult[0]?.reason, PARTIAL_BUY_BOOKED);
 
     const failed = emptyPortfolio(10, 1);
     failed.pendingConfirmations.push(pendingBuy('1000000'));
@@ -257,38 +264,78 @@ describe('wallet delta booking', () => {
     assert.equal(failedResult[0]?.reason, QUOTE_REASON);
   });
 
-  it('keeps a confirmed sell on the quote', async () => {
-    const portfolio = emptyPortfolio(10, 1);
-    portfolio.positions.push({
-      mint: MINT,
-      symbol: 'CLEAN',
-      decimals: 6,
-      tokenRaw: '5000000',
-      tokenUi: 5,
-      entryPriceUsd: 0.001,
-      entrySol: 0.25,
-      openedAt: 1,
-      highWaterPriceUsd: 0.001,
-      stopLossPct: 15,
-      trailingStopPct: 12,
-      priceMisses: 0,
+  it('books a partial sell from the remaining balance and leaves the book alone when the balance does not move', async () => {
+    const partial = heldBook();
+    partial.pendingConfirmations.push(pendingSell('500000000'));
+    const partialResult = await reconcileConfirmations(partial, confirmedChain(), tempPortfolio(), 2, {
+      bookWalletDelta: true,
+      owner: 'Owner11111111111111111111111111111111111111',
+      tokenBalance: async () => '2500000',
     });
-    portfolio.pendingConfirmations.push(pendingSell('500000000'));
-    let reads = 0;
-    const settled = await reconcileConfirmations(portfolio, confirmedChain(), tempPortfolio(), 2, {
+    assert.equal(partialResult[0]?.reason, PARTIAL_SELL_BOOKED);
+    assert.equal(partial.positions.length, 1);
+    assert.equal(partial.positions[0]?.tokenRaw, '2500000');
+    assert.ok(Math.abs(partial.cashSol - 10.25) < 1e-9);
+
+    const stuck = heldBook();
+    stuck.pendingConfirmations.push(pendingSell('500000000'));
+    const stuckResult = await reconcileConfirmations(stuck, confirmedChain(), tempPortfolio(), 2, {
+      bookWalletDelta: true,
+      owner: 'Owner11111111111111111111111111111111111111',
+      tokenBalance: async () => '5000000',
+    });
+    assert.equal(stuckResult[0]?.status, 'failed');
+    assert.equal(stuckResult[0]?.reason, WALLET_UNCHANGED);
+    assert.equal(stuck.positions.length, 1);
+    assert.equal(stuck.cashSol, 10);
+
+    const unread = heldBook();
+    unread.pendingConfirmations.push(pendingSell('500000000'));
+    const unreadResult = await reconcileConfirmations(unread, confirmedChain(), tempPortfolio(), 2, {
       bookWalletDelta: true,
       owner: 'Owner11111111111111111111111111111111111111',
       tokenBalance: async () => {
-        reads += 1;
-        return '1';
+        throw new Error('rpc down');
       },
     });
-    assert.equal(reads, 0);
-    assert.equal(settled[0]?.reason, QUOTE_REASON);
+    assert.equal(unreadResult[0]?.reason, QUOTE_REASON);
+    assert.equal(unread.positions.length, 0);
+    assert.equal(unread.cashSol, 10.5);
+  });
+
+  it('does not book a buy when the wallet balance is zero', async () => {
+    const portfolio = emptyPortfolio(10, 1);
+    portfolio.pendingConfirmations.push(pendingBuy('1000000'));
+    const settled = await reconcileConfirmations(portfolio, confirmedChain(), tempPortfolio(), 2, {
+      bookWalletDelta: true,
+      owner: 'Owner11111111111111111111111111111111111111',
+      tokenBalance: async () => '0',
+    });
+    assert.equal(settled[0]?.status, 'failed');
+    assert.equal(settled[0]?.reason, WALLET_UNCHANGED);
     assert.equal(portfolio.positions.length, 0);
-    assert.equal(portfolio.cashSol, 10.5);
+    assert.equal(portfolio.cashSol, 10);
   });
 });
+
+function heldBook() {
+  const portfolio = emptyPortfolio(10, 1);
+  portfolio.positions.push({
+    mint: MINT,
+    symbol: 'CLEAN',
+    decimals: 6,
+    tokenRaw: '5000000',
+    tokenUi: 5,
+    entryPriceUsd: 0.001,
+    entrySol: 0.25,
+    openedAt: 1,
+    highWaterPriceUsd: 0.001,
+    stopLossPct: 15,
+    trailingStopPct: 12,
+    priceMisses: 0,
+  });
+  return portfolio;
+}
 
 function isBundle(body: unknown): body is { method: 'sendBundle'; params: string[][] } {
   if (!body || typeof body !== 'object') return false;
