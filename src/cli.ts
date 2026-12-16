@@ -64,9 +64,24 @@ if (command === 'kill') {
     await savePortfolio(file, book);
     console.log(cleared ? `cleared pending mint ${mint}` : `${mint} was not pending`);
   }
+} else if (command === 'track-record') {
+  const { readFile, writeFile } = await import('node:fs/promises');
+  const { trackRecordCsv, trackRecordFromJournal } = await import('./trackRecord.js');
+  let text = '';
+  try {
+    text = await readFile(path.resolve(config.paths.journal), 'utf8');
+  } catch {
+    text = '';
+  }
+  const rows = trackRecordFromJournal(text);
+  const jsonPath = path.resolve('data/track-record.json');
+  const csvPath = path.resolve('data/track-record.csv');
+  await writeFile(jsonPath, JSON.stringify(rows, null, 2));
+  await writeFile(csvPath, trackRecordCsv(rows));
+  console.log(`wrote ${rows.length} live fills to ${jsonPath} and ${csvPath}`);
 } else {
   console.error(
-    'Commands: kill, pause, resume, reset-kill --i-mean-it, clear-pending --mint <address> --i-mean-it, clear-confirmation --signature <sig> --i-mean-it',
+    'Commands: kill, pause, resume, reset-kill --i-mean-it, clear-pending --mint <address> --i-mean-it, clear-confirmation --signature <sig> --i-mean-it, track-record',
   );
   process.exitCode = 1;
 }

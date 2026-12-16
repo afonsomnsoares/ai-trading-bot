@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../config.js';
+import { planExit } from './exitPlanner.js';
 import { dailyPnlSol, findPosition } from '../portfolio.js';
 import type { AnalystView, PortfolioState, Position, RiskDecision, SecuritySnapshot } from '../types.js';
 import { round, uiFromRaw } from '../util.js';
@@ -54,8 +55,15 @@ export function decideEntry(input: EntryInput): RiskDecision {
   }
 
   const pnl = dailyPnlSol(portfolio, input.equitySol);
-  if (pnl <= -config.risk.dailyLossLimitSol) {
-    return reject([`daily PnL ${round(pnl, 4)} SOL breached -${config.risk.dailyLossLimitSol} SOL`]);
+  const dailyLimit = effectiveDailyLossLimit(config);
+  if (pnl <= -dailyLimit) {
+    return reject([`daily PnL ${round(pnl, 4)} SOL breached -${dailyLimit} SOL`]);
+  }
+  if (config.mode === 'live' && config.execution.liveLimited.enabled) {
+    const used = (portfolio.liveEntriesToday ?? 0) + portfolio.pendingConfirmations.filter((row) => row.side === 'buy').length;
+    if (used >= config.execution.liveLimited.maxTradesPerDay) {
+      return reject([`live limited already has ${used} buys today`]);
+    }
   }
 
   const scale = profileScale(config);
@@ -73,6 +81,9 @@ export function decideEntry(input: EntryInput): RiskDecision {
       .filter((position) => position.devWallet === snap.devWallet)
       .reduce((total, position) => total + position.entrySol, 0);
     size = Math.min(size, config.risk.maxSameDevSol - used);
+  }
+  if (config.mode === 'live' && config.execution.liveLimited.enabled) {
+    size = Math.min(size, config.execution.liveLimited.maxTradeSol);
   }
   const tagCap = snap.tag ? config.risk.maxSolByTag[snap.tag] : undefined;
   if (tagCap !== undefined && snap.tag) {
@@ -171,6 +182,14 @@ export function profilePositionCap(config: AppConfig, score: number): number {
   return config.risk.minPositionSol + t * Math.max(0, hard - config.risk.minPositionSol);
 }
 
+/** Live limited uses the tighter of the two daily-loss numbers. Paper ignores that block. */
+export function effectiveDailyLossLimit(config: AppConfig): number {
+  if (config.mode === 'live' && config.execution.liveLimited.enabled) {
+    return Math.min(config.risk.dailyLossLimitSol, config.execution.liveLimited.dailyLossLimitSol);
+  }
+  return config.risk.dailyLossLimitSol;
+}
+
 function profileScale(config: AppConfig): number {
   if (config.filters.profile === 'early') return config.risk.earlySizeScale;
   if (config.filters.profile === 'balanced') return config.risk.balancedSizeScale;
@@ -215,7 +234,9 @@ export function decideExits(input: ExitInput): RiskDecision[] {
       continue;
     }
 
-    const giveback = trailGiveback(position, input.config);
+    const planned = input.config.risk.exitPlanner ? planExit(position, price, input.config) : undefined;
+    let giveback = trailGiveback(position, input.config);
+    if (planned && planned.trailingStopPct < giveback) giveback = planned.trailingStopPct;
     const armed = position.highWaterPriceUsd >= position.entryPriceUsd * (1 + position.trailingStopPct / 100);
     const trailPrice = position.highWaterPriceUsd * (1 - giveback / 100);
     if (armed && price <= trailPrice) {
@@ -233,7 +254,11 @@ export function decideExits(input: ExitInput): RiskDecision[] {
       continue;
     }
 
-    const take = nextTakeProfit(position, price, input.config.risk.takeProfitSteps);
+    const steps =
+      planned?.takeProfitSellPct && input.config.risk.takeProfitSteps.length === 0
+        ? [{ gainPct: 30, sellPct: planned.takeProfitSellPct }]
+        : input.config.risk.takeProfitSteps;
+    const take = nextTakeProfit(position, price, steps);
     if (take) {
       const sizeSol = round((uiFromRaw(take.sliceRaw, position.decimals) * price) / input.solPriceUsd, 9);
       decisions.push(

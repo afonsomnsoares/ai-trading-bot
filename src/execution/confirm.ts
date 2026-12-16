@@ -87,6 +87,7 @@ export function applyConfirmedFill(
   if (pending.side === 'buy') {
     const tokenRaw = wallet?.tokenRaw ?? pending.outAmount;
     const tokenUi = uiFromRaw(tokenRaw, pending.decimals);
+    state.liveEntriesToday = (state.liveEntriesToday ?? 0) + 1;
     applyBuy(
       state,
       {
@@ -131,6 +132,8 @@ export function applyConfirmedFill(
       partialSellRaw(wallet?.soldRaw ?? pending.tokenRaw, held?.tokenRaw),
     );
   }
+  const deviation =
+    pending.side === 'buy' && wallet?.tokenRaw ? deviationPct(pending.outAmount, wallet.tokenRaw) : undefined;
   return {
     agent: 'executor',
     decisionId: pending.decisionId,
@@ -138,7 +141,20 @@ export function applyConfirmedFill(
     status: 'filled',
     reason: bookedReason(pending.side, wallet, bookedWallet),
     signature: pending.signature,
+    ...(deviation !== undefined ? { balanceDeviationPct: deviation } : {}),
   };
+}
+
+function deviationPct(quoted: string, actual: string): number | undefined {
+  try {
+    const left = BigInt(quoted);
+    const right = BigInt(actual);
+    if (left <= 0n) return undefined;
+    const gap = right > left ? right - left : left - right;
+    return Number((gap * 10_000n) / left) / 100;
+  } catch {
+    return undefined;
+  }
 }
 
 function bookedReason(side: 'buy' | 'sell', wallet: WalletDelta | undefined, bookedWallet: boolean): string {

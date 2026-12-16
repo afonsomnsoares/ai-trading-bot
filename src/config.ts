@@ -34,6 +34,8 @@ export const configSchema = z
       holderHistory: z.string().min(1),
       /** First and latest dev-wallet balances. A missing file starts empty. */
       devBalances: z.string().min(1).default('data/dev-balances.json'),
+      /** Known wallet clusters. A missing file starts empty. Rows expire with filters.clusterCacheMs. */
+      clusterCache: z.string().min(1).default('data/bundle-clusters.json'),
     }),
     network: z.object({
       timeoutMs: z.number().int().min(1_000).max(30_000),
@@ -42,6 +44,8 @@ export const configSchema = z
       solanaRpcFallbackUrls: z.array(z.string().url()).default([]),
       /** How long a mint-authority read may be reused. Authorities rarely change. */
       mintCacheMs: z.number().int().min(0).max(3_600_000).default(600_000),
+      /** Unknown authority or LP is cached for less time than a known revoked value. */
+      unknownCacheMs: z.number().int().min(0).max(600_000).default(30_000),
       lpCacheMs: z.number().int().min(0).max(3_600_000).default(300_000),
       /** Held mints are re-priced at least this often. Zero refetches every call. */
       priceMaxAgeMs: z.number().int().min(0).max(120_000).default(10_000),
@@ -66,6 +70,8 @@ export const configSchema = z
       /** Used when the Pump.fun list route is dead, and as a price fallback. */
       jupiterTokens: z.string().url().default('https://lite-api.jup.ag/tokens/v2/recent'),
       jupiterPrice: z.string().url().default('https://lite-api.jup.ag/price/v3'),
+      /** Third price source, after DexScreener and Jupiter. */
+      geckoPrice: z.string().url().default('https://api.geckoterminal.com/api/v2'),
       pumpStream: z.string().url().default('wss://pumpportal.fun/api/data'),
     }),
     filters: z.object({
@@ -98,9 +104,10 @@ export const configSchema = z
        * conservative keeps the LP kill unless curveEntry is allow.
        * balanced allows an in-progress curve once progress reaches balancedMinProgressPct.
        * early allows an in-progress curve, tightens the bundle cap, shrinks size, and requires a honeypot round trip.
+       * research uses the conservative gates and does not paper-fill.
        * Mint and freeze still kill in every profile. A known unlocked LP still kills.
        */
-      profile: z.enum(['conservative', 'balanced', 'early']).default('conservative'),
+      profile: z.enum(['conservative', 'balanced', 'early', 'research']).default('conservative'),
       balancedMinProgressPct: z.number().min(1).max(99).default(70),
       /** Applied only in that profile, and only when it is tighter than maxBundlePct. */
       earlyBundleCapPct: z.number().positive().max(100).default(12),
@@ -118,6 +125,22 @@ export const configSchema = z
        * require-source-field uses that cluster when the source omitted bundlePct. A sample that is too small stays unknown and is a kill.
        */
       bundleMode: z.enum(['proxy-largest-holder', 'require-source-field']),
+      /** Signatures pulled for a young mint. The hard cap is 40 so one mint cannot fan out. */
+      bundleSampleSize: z.number().int().min(4).max(40).default(24),
+      /** Parsed transactions inside that sample. Zero skips the parsed read. */
+      bundleParseSize: z.number().int().min(0).max(24).default(16),
+      /** Extra reads that look for a shared funder. Zero leaves that link unknown. */
+      bundleFundingLookups: z.number().int().min(0).max(8).default(0),
+      /** When true, a cluster score at or above bundleStrictScore is a kill even if bundle % is under the cap. */
+      bundleStrict: z.boolean().default(false),
+      bundleStrictScore: z.number().min(1).max(100).default(70),
+      /** How long a remembered cluster may raise a later read. */
+      clusterCacheMs: z.number().int().min(0).max(86_400_000).default(21_600_000),
+      /**
+       * Zero keeps the analyst's 6-point social nudge.
+       * Above zero, a 0–100 social score is blended in by this weight and still cannot kill or approve.
+       */
+      socialWeight: z.number().min(0).max(0.4).default(0),
       denylist: z.array(z.string()),
       trustedLockerOwners: z.array(z.string()),
     }),
@@ -183,6 +206,8 @@ export const configSchema = z
       /** Zero disables. After this gain from entry, the trail gives back trailTightGivebackPct instead. */
       trailTightenAfterPct: z.number().min(0).max(10_000).default(0),
       trailTightGivebackPct: z.number().min(0).max(100).default(0),
+      /** When true, an exit plan may tighten a trail or propose one partial take-profit. It cannot loosen either. */
+      exitPlanner: z.boolean().default(false),
     }),
     paper: z.object({
       feeBps: z.number().nonnegative().max(300),
@@ -215,6 +240,22 @@ export const configSchema = z
        * Zero waits until the signature confirms, fails, or is cleared by hand.
        */
       pendingGiveUpMs: z.number().int().min(0).max(3_600_000).default(600_000),
+      /**
+       * Off by default. When the mode is live and this is on, size, daily loss, and trade count
+       * use these tighter numbers on top of the existing live confirmations.
+       */
+      liveLimited: z
+        .object({
+          enabled: z.boolean().default(false),
+          maxTradeSol: z.number().positive().max(1).default(0.05),
+          dailyLossLimitSol: z.number().positive().default(0.15),
+          maxTradesPerDay: z.number().int().min(1).max(20).default(3),
+        })
+        .default({ enabled: false, maxTradeSol: 0.05, dailyLossLimitSol: 0.15, maxTradesPerDay: 3 }),
+      /** A confirmed live fill at or above this gap between quote and wallet is called out. */
+      balanceDeviationAlertPct: z.number().min(0).max(100).default(25),
+      /** Paper keeps filling. A shadow line records the approved order next to that fill. Nothing is broadcast. */
+      shadow: z.boolean().default(false),
     }),
     narrator: z.object({
       enabled: z.boolean(),
@@ -242,8 +283,10 @@ export const configSchema = z
         everyNTicks: z.number().int().min(1).max(1_000).default(10),
         /** A source that has been failing at least this long is called out on the health line. */
         sourceDegradedMs: z.number().int().min(1_000).max(3_600_000).default(120_000),
+        /** Journal a cluster that scored but stayed under the kill line. */
+        bundleWatch: z.boolean().default(true),
       })
-      .default({ everyNTicks: 10, sourceDegradedMs: 120_000 }),
+      .default({ everyNTicks: 10, sourceDegradedMs: 120_000, bundleWatch: true }),
   })
   .superRefine((config, ctx) => {
     if (config.filters.minTokenAgeSec >= config.filters.maxTokenAgeSec) {
@@ -413,6 +456,9 @@ export function riskWarnings(config: AppConfig): string[] {
   if (config.filters.profile === 'balanced') {
     notes.push(`balanced profile can enter a curve once progress reaches ${config.filters.balancedMinProgressPct}%`);
   }
+  if (config.filters.profile === 'research') notes.push('research profile journals decisions and does not paper-fill');
+  if (config.execution.liveLimited.enabled) notes.push('live limited caps size, daily loss, and the number of live buys');
+  if (config.filters.bundleStrict) notes.push('bundle strict mode can kill on cluster score even when bundle percent is under the cap');
   if (config.risk.onKill === 'flatten') notes.push('kill switch sends a full sell for each marked position');
   if (config.risk.onKill === 'stops') notes.push('kill switch blocks new buys and still runs stops');
   if (config.execution.submitVia === 'jito') notes.push('live session-key sends go through Jito');

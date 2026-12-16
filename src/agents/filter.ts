@@ -64,6 +64,16 @@ export function applyFilters(
     kill('max_bundle_pct', `bundle ${snap.bundlePct}% > ${bundleCap}%`);
   } else observations.push(snap.bundleEvidence ?? `bundle ${snap.bundlePct}%`);
 
+  if (filters.bundleStrict) {
+    if (snap.clusterScore === undefined) {
+      kill('bundle_cluster', 'cluster score unknown; fail closed');
+    } else if (snap.clusterScore >= filters.bundleStrictScore) {
+      kill('bundle_cluster', snap.clusterEvidence ?? `cluster score ${snap.clusterScore} >= ${filters.bundleStrictScore}`);
+    } else observations.push(snap.clusterEvidence ?? `cluster score ${snap.clusterScore}`);
+  } else if (snap.clusterScore !== undefined && snap.clusterScore >= 40 && snap.clusterScore < filters.bundleStrictScore) {
+    observations.push(snap.clusterEvidence ?? `cluster score ${snap.clusterScore}; below the kill`);
+  }
+
   if (snap.volume5mUsd === undefined) kill('min_volume', '5-minute volume unknown; fail closed');
   else if (snap.volume5mUsd < filters.minVolume5mUsd) {
     kill('min_volume', `5m volume $${snap.volume5mUsd} < $${filters.minVolume5mUsd}`);

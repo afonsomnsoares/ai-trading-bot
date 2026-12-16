@@ -72,6 +72,7 @@ export function rollDay(state: PortfolioState, equitySol: number, now: number): 
   if (state.dayKey === day) return;
   state.dayKey = day;
   state.dayStartEquitySol = round(equitySol, 9);
+  state.liveEntriesToday = 0;
 }
 
 export function dailyPnlSol(state: PortfolioState, equitySol: number): number {

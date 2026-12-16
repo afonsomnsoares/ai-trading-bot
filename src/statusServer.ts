@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { loadConfig } from './config.js';
 import { ControlPlane } from './control.js';
-import { buildDeskSnapshot, type DeskMode } from './deskView.js';
+import { buildDeskSnapshot, buildReplaySnapshot, type DeskMode } from './deskView.js';
+import { trackRecordCsv, trackRecordFromJournal } from './trackRecord.js';
 import type { PortfolioState } from './types.js';
 
 const port = Number(process.env.STATUS_PORT ?? 8787);
@@ -42,6 +43,46 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       ...cors(),
     });
     response.end(text);
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/api/track-record') {
+    const text = await readJournal(path.resolve(config.paths.journal), 8_000_000);
+    const rows = trackRecordFromJournal(text);
+    if (url.searchParams.get('format') === 'csv') {
+      response.writeHead(200, {
+        'content-type': 'text/csv; charset=utf-8',
+        'content-disposition': 'attachment; filename="track-record.csv"',
+        'cache-control': 'no-store',
+        ...cors(),
+      });
+      response.end(trackRecordCsv(rows));
+      return;
+    }
+    send(response, 200, { rows });
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/api/replay') {
+    const text = await readJournal(path.resolve(config.paths.journal), 8_000_000);
+    const at = url.searchParams.get('at');
+    if (!at) {
+      const ticks = [...new Set(text.split('\n').map((line) => {
+        try {
+          return (JSON.parse(line) as { at?: string }).at;
+        } catch {
+          return undefined;
+        }
+      }).filter((value): value is string => Boolean(value)))].slice(-200);
+      send(response, 200, { ticks });
+      return;
+    }
+    send(response, 200, buildReplaySnapshot({
+      mode: config.mode === 'live' ? 'live' : 'paper',
+      journal: text,
+      at,
+      now: Date.now(),
+      profile: config.filters.profile,
+      onKill: config.risk.onKill,
+    }));
     return;
   }
   if (request.method === 'GET' && url.pathname === '/api/health') {

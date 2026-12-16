@@ -20,6 +20,7 @@ export function analyze(
   watchlist: readonly string[],
   now: number,
   socialSignals: AppConfig['filters']['socialSignals'] = 'off',
+  socialWeight = 0,
 ): AnalystView {
   const momentumRaw =
     snap.priceChange5mPct === undefined ? 0 : clamp(snap.priceChange5mPct / analyst.targets.momentum5mPct, 0, 1);
@@ -92,6 +93,18 @@ export function analyze(
       raw: 0,
       weight: 0,
       note: snap.socialNote ? 'social link present; not scored' : 'no social signal; not a kill',
+    });
+  } else if (socialSignals === 'score' && socialScore !== undefined && socialWeight > 0) {
+    // Configurable blend. Still cannot kill, approve, or waive a filter.
+    const blended = quantitative * (1 - socialWeight) + socialScore * socialWeight;
+    const delta = clamp(blended - quantitative, -socialWeight * 100, socialWeight * 100);
+    score = clamp(quantitative + delta, 0, 100);
+    const signed = `${delta >= 0 ? '+' : ''}${round(delta, 2)}`;
+    factors.push({
+      name: 'social',
+      raw: 0,
+      weight: socialWeight,
+      note: `blended ${signed} with social score ${socialScore}; not an approval`,
     });
   } else if (socialSignals === 'score' && socialScore !== undefined) {
     // At most 6 points toward the social score. This cannot kill, approve, or waive a filter.

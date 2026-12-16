@@ -11,7 +11,7 @@ interface CachedPrice {
 /**
  * Marks expire. An open position is priced again once `maxAgeMs` has passed,
  * whether or not scout listed that mint on the current tick.
- * DexScreener is tried first. Jupiter price v3 covers a miss.
+ * DexScreener is tried first. Jupiter price v3 covers a miss. GeckoTerminal is the third try.
  */
 export class PriceBook {
   private readonly cache = new Map<string, CachedPrice>();
@@ -20,6 +20,7 @@ export class PriceBook {
     private readonly http: JsonClient,
     private readonly dexBase: string,
     private readonly jupiterPriceBase: string,
+    private readonly geckoBase?: string,
   ) {}
 
   remember(mint: string, priceUsd: number | undefined, at = Date.now()): void {
@@ -55,6 +56,16 @@ export class PriceBook {
       const price = jupiterUsdPrice(body, mint);
       if (price !== undefined && price > 0) return price;
     } catch {
+      // GeckoTerminal is the next fallback when Jupiter misses.
+    }
+    if (!this.geckoBase) return undefined;
+    try {
+      const body = await this.http.getJson(
+        `${this.geckoBase.replace(/\/$/, '')}/simple/networks/solana/token_price/${encodeURIComponent(mint)}`,
+      );
+      const price = geckoUsdPrice(body, mint);
+      if (price !== undefined && price > 0) return price;
+    } catch {
       return undefined;
     }
     return undefined;
@@ -64,4 +75,9 @@ export class PriceBook {
 export function jupiterUsdPrice(body: unknown, mint: string): number | undefined {
   const row = asRecord(asRecord(body)?.[mint]);
   return num(row?.usdPrice);
+}
+
+export function geckoUsdPrice(body: unknown, mint: string): number | undefined {
+  const prices = asRecord(asRecord(asRecord(body)?.data)?.attributes)?.token_prices;
+  return num(asRecord(prices)?.[mint]);
 }

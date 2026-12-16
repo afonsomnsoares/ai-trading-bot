@@ -220,11 +220,27 @@ Before `signingMode` is `session-key`:
 - The wallet holds only an amount you can lose. The bot books the whole token balance of a mint, not a delta from zero.
 - `npm test` and `npm run typecheck` pass on this checkout.
 
+### Live limited
+
+`execution.liveLimited.enabled` defaults to false. It applies only when `mode` is `live` and that flag is true. Every live confirmation above still has to be set. The block then caps a buy at `maxTradeSol` (default 0.05 SOL), uses the tighter of `risk.dailyLossLimitSol` and `dailyLossLimitSol` (default 0.15 SOL), and stops new live buys after `maxTradesPerDay` (default 3), counting confirmed buys and buys still waiting for confirmation.
+
+A confirmed buy records `balanceDeviationPct` when the wallet token balance differs from the Jupiter quote. A gap at or above `execution.balanceDeviationAlertPct` (default 25) is included in the alert webhook text. It does not change the booked reason string.
+
+`execution.shadow` journals the paper fill next to the approved order. It does not call Jupiter and it does not broadcast.
+
+To leave live limited and go back to prepare-only, set `execution.signingMode` to `prepare-only` and unset `SOLANA_SIGNER_SECRET`. Set `liveLimited.enabled` to false when you also want the normal size and daily-loss numbers.
+
+### Research profile
+
+`filters.profile` of `research` keeps the conservative hard gates, writes the risk decision, and journals an execution rejection. It does not paper-fill.
+
+How to read a journal line, and when to intervene, is in `docs/operations.md`. Replay of one tick is `?replay=1` on the desk. `npm run track-record` writes `data/track-record.json` and `data/track-record.csv` from live fills that carry a signature.
+
 ## What is still an approximation
 
 Solid: mint authority, freeze authority, and a known LP burn or lock. Unknown on those is a kill. The honeypot result is two Jupiter quotes, not a signed swap. A confirmed live token amount is the wallet balance when that read returns a number.
 
-Approximate: bundle percent. The default is still the largest holder, raised only by a short sample of fee payers. It is not a share of supply and it is not proof of common ownership. Live SOL proceeds on a sell still start from the Jupiter quote, then scale when the token debit is partial. Paper impact is a model, including the extra charge on a pool under $1,000.
+Approximate: bundle percent. The default is still the largest holder, raised only by a short sample of fee payers. A configured sample can read more signatures, up to 40, and a cluster score can flag wallets that do not share a fee payer. That score is a confidence figure. It is not a share of supply and it is not proof of common ownership. `filters.bundleStrict` is off unless you turn it on. Live SOL proceeds on a sell still start from the Jupiter quote, then scale when the token debit is partial. Paper impact is a model, including the extra charge on a pool under $1,000.
 
 ## Tests
 

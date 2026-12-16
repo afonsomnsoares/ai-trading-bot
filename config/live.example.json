@@ -77,7 +77,15 @@
     "signingMode": "prepare-only",
     "jupiterBaseUrl": "https://lite-api.jup.ag/swap/v1",
     "publicKey": "",
-    "confirmPhrase": "I_UNDERSTAND_I_CAN_LOSE_EVERYTHING"
+    "confirmPhrase": "I_UNDERSTAND_I_CAN_LOSE_EVERYTHING",
+    "liveLimited": {
+      "enabled": false,
+      "maxTradeSol": 0.05,
+      "dailyLossLimitSol": 0.15,
+      "maxTradesPerDay": 3
+    },
+    "balanceDeviationAlertPct": 25,
+    "shadow": false
   },
   "narrator": {
     "enabled": false,

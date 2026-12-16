@@ -8,6 +8,7 @@ import { asRecord, looksLikeAddress, round, str } from '../util.js';
 import { applyFilters } from '../agents/filter.js';
 import { block0SniperPct } from './block0.js';
 import { correlatedBundle, earlySlotBundle, higherBundle, measuredBundle, type FlowPoint } from './bundle.js';
+import { ClusterMemory, scoreOwnershipCluster, tracesFromFlow, type OwnershipCluster } from './ownership.js';
 import { devHoldPct, devSoldPct, MemoryDevBook } from './devWallet.js';
 import { honeypotFromRoundTrip, honeypotRequired } from './honeypot.js';
 import { fetchDexScreenerToken } from './index.js';
@@ -22,6 +23,7 @@ const DEV_BALANCE_CACHE_MS = 60_000;
 export interface Enricher {
   enrich(candidate: TokenCandidate, now: number): Promise<SecuritySnapshot>;
   devBook?: MemoryDevBook;
+  clusters?: ClusterMemory;
 }
 
 export interface HolderMemory {
@@ -119,6 +121,11 @@ export function mergeSnapshot(input: {
     bondingComplete,
     socialNote: candidate.socialNote ?? hint?.socialNote,
     socialScore: candidate.socialScore ?? hint?.socialScore,
+    narrativeLabel: candidate.narrativeLabel ?? hint?.narrativeLabel,
+    socialBreakdown: candidate.socialBreakdown ?? hint?.socialBreakdown,
+    theme: candidate.theme ?? hint?.theme,
+    clusterScore: candidate.hint?.clusterScore,
+    clusterEvidence: candidate.hint?.clusterEvidence,
     devHoldPct: candidate.devHoldPct ?? hint?.devHoldPct,
     devWallet: candidate.devWallet ?? hint?.devWallet,
     devBalanceRaw: candidate.devBalanceRaw ?? hint?.devBalanceRaw,
@@ -155,6 +162,37 @@ export function applyClusterBundle(
   writeBundle(snapshot, measured, flow, true);
 }
 
+/**
+ * A suspicious ownership cluster can raise bundle percent. It cannot lower it.
+ * A cached cluster can only replace this read when its score is higher and still inside the TTL.
+ */
+export function applyOwnershipCluster(
+  snapshot: SecuritySnapshot,
+  flow: readonly FlowPoint[],
+  mint: string,
+  now: number,
+  cache: ClusterMemory | undefined,
+  ttlMs: number,
+): void {
+  const computed = scoreOwnershipCluster(tracesFromFlow(flow), snapshot.ageSec);
+  const cached = cache?.get(mint, now, ttlMs);
+  const cluster = higherCluster(cached, computed);
+  if (!cluster) return;
+  snapshot.clusterScore = cluster.score;
+  snapshot.clusterEvidence = cluster.reason;
+  if (cluster.suspicious && (snapshot.bundlePct === undefined || cluster.sharePct > snapshot.bundlePct)) {
+    snapshot.bundlePct = round(cluster.sharePct, 2);
+    snapshot.bundleEvidence = cluster.reason;
+  }
+  cache?.remember(mint, cluster, now);
+}
+
+function higherCluster(cached: OwnershipCluster | undefined, computed: OwnershipCluster | undefined): OwnershipCluster | undefined {
+  if (!cached) return computed;
+  if (!computed) return cached;
+  return cached.score > computed.score ? cached : computed;
+}
+
 function writeBundle(
   snapshot: SecuritySnapshot,
   cluster: { pct: number; slot: number; count: number; total: number },
@@ -179,6 +217,7 @@ export class OnChainEnricher implements Enricher {
     private readonly rpc: RpcPool | undefined,
     private readonly holders: HolderMemory,
     readonly devBook: MemoryDevBook = new MemoryDevBook(),
+    readonly clusters: ClusterMemory = new ClusterMemory(),
   ) {}
 
   async enrich(candidate: TokenCandidate, now: number): Promise<SecuritySnapshot> {
@@ -238,7 +277,17 @@ export class OnChainEnricher implements Enricher {
         const ageGuess =
           candidate.createdAtMs !== undefined ? Math.max(0, (now - candidate.createdAtMs) / 1000) : undefined;
         if (this.rpc.recentFlow) {
-          flow = await this.rpc.recentFlow(candidate.mint, ageGuess);
+          flow = await this.rpc.recentFlow(candidate.mint, ageGuess, {
+            sample: this.config.filters.bundleSampleSize,
+            parse: this.config.filters.bundleParseSize,
+          });
+          if (flow && this.config.filters.bundleFundingLookups > 0 && this.rpc.attachFunding) {
+            try {
+              flow = await this.rpc.attachFunding(flow, this.config.filters.bundleFundingLookups);
+            } catch {
+              // The slot sample still stands. Missing funders stay unknown.
+            }
+          }
           slots = flow.map((point) => point.slot);
         } else {
           slots = await this.rpc.recentSlots(candidate.mint);
@@ -262,6 +311,9 @@ export class OnChainEnricher implements Enricher {
       previousHolders: this.holders.get(candidate.mint),
     });
     applyClusterBundle(snapshot, flow && flow.length > 0 ? flow : (slots ?? []).map((slot) => ({ slot })), this.config.filters.bundleMode);
+    if (flow && flow.length > 0) {
+      applyOwnershipCluster(snapshot, flow, candidate.mint, now, this.clusters, this.config.filters.clusterCacheMs);
+    }
     if (slots !== undefined) {
       const sniperPct = block0SniperPct(slots);
       if (sniperPct !== undefined) snapshot.block0SniperPct = sniperPct;

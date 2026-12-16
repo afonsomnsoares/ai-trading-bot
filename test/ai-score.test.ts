@@ -60,6 +60,7 @@ async function runtime(): Promise<Runtime> {
     outbox: path.join(dir, 'outbox'),
     holderHistory: path.join(dir, 'holders.json'),
     devBalances: path.join(dir, 'dev-balances.json'),
+    clusterCache: path.join(dir, 'clusters.json'),
   };
   const portfolio = emptyPortfolio(10, Date.now());
   return {

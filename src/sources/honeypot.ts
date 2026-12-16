@@ -17,7 +17,7 @@ export function honeypotFromRoundTrip(input: { spentRaw: string; soldRaw: string
  */
 export function honeypotRequired(filters: {
   honeypot: 'off' | 'require';
-  profile: 'conservative' | 'balanced' | 'early';
+  profile: 'conservative' | 'balanced' | 'early' | 'research';
 }): boolean {
   return filters.honeypot === 'require' || filters.profile === 'balanced' || filters.profile === 'early';
 }

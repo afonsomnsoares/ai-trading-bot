@@ -19,6 +19,7 @@
     "resume": "tsx src/cli.ts resume",
     "reset-kill": "tsx src/cli.ts reset-kill",
     "status": "tsx src/statusServer.ts",
+    "track-record": "tsx src/cli.ts track-record",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts"
   },

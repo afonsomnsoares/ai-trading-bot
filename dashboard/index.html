@@ -21,6 +21,8 @@ h2{font-size:15px;margin:0 0 12px;font-weight:600}
 .mute{color:var(--mute)}.up{color:var(--up)}.down{color:var(--down)}
 button{font:inherit;font-weight:500;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 14px;border-radius:999px;cursor:pointer;min-height:36px}
 button:hover{border-color:var(--ink)}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px}
+.filters input{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 12px;border-radius:999px;min-height:36px;min-width:0;flex:1}
 button:focus-visible,summary:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 button[disabled]{opacity:.4;cursor:not-allowed}
 .btn-kill{background:var(--down);color:#fff;border-color:var(--down)}
@@ -109,7 +111,8 @@ var tints=['rgba(123,92,214,.25)','rgba(240,138,60,.28)','rgba(240,167,176,.38)'
 var names=['Bird','Crab','Owl','Horned guard','Hare','Snail'];
 var roles=['Watches new mints','Applies the hard kills','Scores what survived the filter','The only stage that can approve a buy','Fills and watches stops','Writes the journal'];
 var agentOrder=['scout','filter','analyst','risk','executor','logger'];
-var book={equity:null,starting:null,realized:null,unrealized:null,series:[],positions:[],journal:[],kills:[],sources:[],pending:null,onKill:'freeze',agents:[]};
+var book={equity:null,starting:null,realized:null,unrealized:null,series:[],positions:[],journal:[],kills:[],sources:[],pending:null,onKill:'freeze',agents:[],profile:'conservative',debate:[],annotations:[]};
+var filters={agent:'',reason:'',mint:''};
 function creature(i){
 var K='#15130f',e=function(x,y,r){return `<circle cx='${x}' cy='${y}' r='${r}' fill='#fff'/><circle cx='${x+.5}' cy='${y}' r='${r*.5}' fill='${K}'/>`};
 var pts=[];for(var k=0;k<16;k++){var a=k*Math.PI/8,r=k%2?15:23;pts.push((32+r*Math.cos(a)).toFixed(1)+','+(36+r*Math.sin(a)).toFixed(1))}
@@ -137,7 +140,7 @@ var runLbl=S.kill?'Kill active':S.run==='paused'?'Paused':'Running';
 var runCls=S.kill?'c-bad':S.run==='paused'?'c-warn':'';
 var srcBad=SAMPLE?(S.dex!=='ok'||S.rpc!=='ok'):book.sources.some(function(row){return !row.ok});
 var conn=!S.feed?['Offline','c-bad']:srcBad?['Sources degraded','c-warn']:['Online',''];
-h+='<header><div class="brand"><div class="logo">P</div><h1>Paper Desk</h1><span class="chip '+(live?'c-live':'c-paper')+'" title="Trading mode">'+(live?'LIVE · real funds':'PAPER · simulated')+'</span></div>';
+h+='<header><div class="brand"><div class="logo">P</div><h1>Paper Desk</h1><span class="chip '+(live?'c-live':'c-paper')+'" title="Trading mode">'+(live?'LIVE · real funds':'PAPER · simulated')+'</span><span class="chip" title="Active profile">Profile · '+esc(book.profile)+'</span></div>';
 h+='<div class="chips"><span class="chip '+runCls+'"><i></i>'+runLbl+'</span><span class="chip '+conn[1]+'"><i></i>'+conn[0]+'</span></div>';
 h+='<div class="ctrls"><button data-a="pause"'+(S.kill||S.run==='paused'?' disabled':'')+'>Pause</button><button data-a="resume"'+(S.kill||S.run==='running'?' disabled':'')+'>Resume</button>'+(S.kill?'<button data-a="reset">Reset kill</button>':'<button class="btn-kill'+(S.armed?' arm':'')+'" data-a="kill">'+(S.armed?'Confirm kill':'Kill')+'</button>')+'</div></header>';
 if(live)h+='<div class="banner b-live" role="alert"><b>LIVE MODE.</b> Orders use real funds. Check the numbers below before you resume.</div>';
@@ -200,7 +203,11 @@ dash='<line x1="0" x2="'+W+'" y1="'+y0.toFixed(1)+'" y2="'+y0.toFixed(1)+'" stro
 note='Dashed line: starting capital, '+book.starting.toFixed(2)+' SOL.';
 }
 var label='Equity'+(book.equity==null?'':' at '+book.equity.toFixed(2)+' SOL');
-return '<div class="chart"><svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" role="img" aria-label="'+esc(label)+'"><path d="'+l+' L'+W+' '+H+' L0 '+H+'Z" fill="#c6f432" fill-opacity=".35"/>'+dash+'<path d="'+l+'" fill="none" stroke="#15130f" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div><div class="mute" style="font-size:12px;margin-top:4px">'+note+'</div>'}
+var marks='';
+if(book.annotations.length){
+marks='<div class="mute" style="font-size:12px;margin-top:4px">'+book.annotations.map(function(row){return esc(row.label)+' '+esc(rel(row.at))}).join(' · ')+'</div>';
+}
+return '<div class="chart"><svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" role="img" aria-label="'+esc(label)+'"><path d="'+l+' L'+W+' '+H+' L0 '+H+'Z" fill="#c6f432" fill-opacity=".35"/>'+dash+'<path d="'+l+'" fill="none" stroke="#15130f" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div><div class="mute" style="font-size:12px;margin-top:4px">'+note+'</div>'+marks}
 function sourceLabel(name){
 var key=String(name||'').toLowerCase();
 var labels={dexscreener:'DexScreener',pumpfun:'Pump.fun',pump:'Pump.fun',raydium:'Raydium',geckoterminal:'GeckoTerminal',gecko:'GeckoTerminal',rpc:'RPC',pumpstream:'Pump stream',scout:'Scout'};
@@ -250,7 +257,8 @@ var st=!S.feed||row.ok==null?'unknown':row.ok?'ok':row.degraded?'degraded':'down
 var c=st==='ok'?'c-paper':st==='degraded'?'c-warn':st==='down'?'c-bad':'';
 var t=st==='ok'?'OK':st==='degraded'?'Degraded':st==='down'?'Failing':'Unknown';
 var lag=S.feed&&typeof row.latencyMs==='number'?' '+row.latencyMs+'ms':'';
-h+='<div class="src"><span>'+esc(S.feed?sourceLabel(row.source):row.source)+lag+'</span><span class="chip '+c+'">'+t+'</span></div>';
+var rate=S.feed&&typeof row.errorRate==='number'?' · error '+Math.round(row.errorRate*100)+'%':'';
+h+='<div class="src"><span>'+esc(S.feed?sourceLabel(row.source):row.source)+lag+rate+'</span><span class="chip '+c+'">'+t+'</span></div>';
 });
 h+='<div class="src"><span>Open positions</span><b>'+(S.feed?book.positions.length:'Unknown')+'</b></div>';
 h+='<div class="src"><span>Pending transactions</span><b>'+(S.feed?book.pending:'Unknown')+'</b></div>';
@@ -267,6 +275,10 @@ var decision=agent.lastAction||'Waiting for the desk';
 h+='<button class="ag '+(hot?'working':'')+'" aria-label="'+esc(label)+', '+names[i]+', '+state+'"><span class="ph" style="--c:'+tints[i]+'">'+creature(i)+'</span><b>'+esc(label)+'</b><small><span class="dot"></span>'+state+'</small><small>'+esc(decision)+'</small><span class="tip"><b>'+esc(label)+'</b><br>Last decision: '+esc(decision)+'.<br>'+roles[i]+'.</span></button>';
 });
 h+='</div></section>';
+h+='<section class="card span12"><h2>Agent debate</h2>';
+if(!book.debate.length)h+='<p class="mute">No challenger, theme, or exit notes yet. A hard kill is never overruled here.</p>';
+else{h+='<ul class="j">';book.debate.forEach(function(row){h+='<li><div class="d" style="padding:8px 0"><b>'+esc(row.agent)+'</b> '+esc(row.text)+'</div></li>'});h+='</ul>'}
+h+='<p class="mute" style="font-size:12.5px;margin:8px 0 0">Debate can only explain a cut. It cannot approve a buy or clear a hard kill.</p></section>';
 h+='<section class="card span12"><h2>Open positions</h2>';
 if(!S.feed)h+='<div class="empty">Live prices are unavailable. Entry data is kept, current prices and PnL show as unknown.</div>';
 h+='<div class="scroll"><table><thead><tr><th>Token</th><th>Size</th><th>Entry</th><th>Current</th><th>PnL</th><th>Stop / trail</th><th>Open</th></tr></thead><tbody>';
@@ -285,9 +297,14 @@ var opened=typeof p.openedAt==='number'?rel(new Date(p.openedAt).toISOString()):
 h+='<tr class="'+(current==null?'nop':near?'risk':'')+'"><td><b>'+esc(p.symbol?(/\$/.test(p.symbol)?p.symbol:'$'+p.symbol):'Unnamed token')+'</b><small>'+esc(shortMint(p.mint))+'</small></td><td>'+esc(p.sizeSol)+' SOL</td><td>'+priceText(p.entryPriceUsd)+'</td><td>'+(current==null?'<span class="tag">No price</span>':priceText(current))+'</td><td>'+(current==null||p.pnlPct==null?'<span class="mute">Unknown</span>':'<b class="'+(p.pnlPct>=0?'up':'down')+'">'+(p.pnlPct>=0?'+':'')+p.pnlPct.toFixed(1)+'%</b>')+'</td><td>'+esc(stop)+(near?' <span class="tag down">Near stop</span>':'')+'</td><td>'+esc(opened)+'</td></tr>';
 });
 h+='</tbody></table></div></section>';
-h+='<section class="card span8"><h2>Activity</h2><ul class="j">';
-if(book.journal.length===0)h+='<li><div class="d" style="padding:12px 0">No decisions yet.</div></li>';
-book.journal.forEach(function(row){
+h+='<section class="card span8"><h2>Activity</h2><div class="filters">';
+h+='<input id="f-agent" type="search" placeholder="Agent" aria-label="Filter by agent" value="'+esc(filters.agent)+'">';
+h+='<input id="f-reason" type="search" placeholder="Kill reason" aria-label="Filter by kill reason" value="'+esc(filters.reason)+'">';
+h+='<input id="f-mint" type="search" placeholder="Mint" aria-label="Filter by mint" value="'+esc(filters.mint)+'">';
+h+='</div><ul class="j">';
+var shown=book.journal.filter(matchesJournal);
+if(shown.length===0)h+='<li><div class="d" style="padding:12px 0">'+(book.journal.length?'No rows match these filters.':'No decisions yet.')+'</div></li>';
+shown.forEach(function(row){
 h+='<li><details'+(S.open===row.id?' open':'')+' data-i="'+esc(row.id)+'"><summary><time>'+esc(row.time)+'</time><span class="ty t-'+row.type+'">'+row.pill+'</span><span><b>'+esc(row.title)+'</b> <span class="mute">'+esc(row.sub)+'</span></span></summary><div class="d">'+esc(row.detail)+'</div></details></li>';
 });
 h+='</ul></section>';
@@ -299,6 +316,12 @@ h+='<p class="mute" style="font-size:12.5px;margin:10px 0 0">Mint authority and 
 paint(h)}
 function paint(h){var y=window.scrollY;document.getElementById('app').innerHTML=h;window.scrollTo(0,y)}
 function render(){if(SAMPLE)renderSample();else renderLive()}
+function matchesJournal(row){
+var blob=(row.title+' '+row.sub+' '+row.detail+' '+(row.mint||'')+' '+(row.agent||'')+' '+(row.reason||'')).toLowerCase();
+if(filters.agent&&blob.indexOf(filters.agent.toLowerCase())<0)return false;
+if(filters.reason&&blob.indexOf(filters.reason.toLowerCase())<0)return false;
+if(filters.mint&&blob.indexOf(filters.mint.toLowerCase())<0)return false;
+return true}
 function journalType(event){
 if(event.kind==='traded')return ['fill','Fill'];
 if(event.kind==='scored'&&/approved/i.test(event.detail||''))return ['ok','Approved'];
@@ -311,6 +334,9 @@ S.kill=desk.control==='killed';
 S.run=desk.control==='paused'?'paused':'running';
 S.feed=true;
 book.onKill=desk.onKill||'freeze';
+book.profile=desk.profile||'conservative';
+book.debate=Array.isArray(desk.debate)?desk.debate:[];
+book.annotations=Array.isArray(desk.annotations)?desk.annotations:[];
 book.equity=typeof desk.equitySol==='number'?desk.equitySol:null;
 book.starting=typeof desk.startingEquitySol==='number'?desk.startingEquitySol:null;
 var closed=Array.isArray(desk.closed)?desk.closed:[];
@@ -330,7 +356,7 @@ var token=!event.title||event.title==='Unknown'?'Unnamed token':event.title;
 var detail=event.detail||'No reason was recorded.';
 var headline=detail.split('.')[0];
 if(headline.length>80)headline=headline.slice(0,77)+'…';
-return {id:String(event.id),time:rel(event.at),type:kind[0],pill:kind[1],title:headline,sub:who+' · '+token,detail:detail};
+return {id:String(event.id),time:rel(event.at),type:kind[0],pill:kind[1],title:headline,sub:who+' · '+token,detail:detail,mint:event.mint||'',agent:event.agent||who,reason:detail};
 });
 render()}
 function postControl(action){
@@ -339,12 +365,45 @@ fetch('/api/control',{method:'POST',headers:{'content-type':'application/json'},
 .then(applyDesk)
 .catch(function(){S.feed=false;render()})}
 var armTimer;
-if(!SAMPLE){
+var REPLAY=!SAMPLE&&/[?&]replay=1(?:&|$)/.test(location.search);
+if(!SAMPLE&&!REPLAY){
 fetch('/api/desk').then(function(response){if(!response.ok)throw new Error('desk');return response.json()}).then(applyDesk).catch(function(){S.feed=false;render()});
 var source=new EventSource('/api/events');
 source.onmessage=function(event){try{applyDesk(JSON.parse(event.data))}catch(error){}};
 source.onerror=function(){if(source.readyState===EventSource.CLOSED){S.feed=false;render()}};
 }
+if(REPLAY){
+var bar=document.createElement('div');
+bar.id='replay';
+bar.className='banner';
+bar.style.cssText='position:sticky;top:0;z-index:6;margin:12px clamp(14px,3vw,40px) 0;background:var(--warnbg);color:var(--ink)';
+bar.innerHTML='<b>Replay.</b> The live feed stays off. <input id="replay-at" type="range" min="0" max="0" value="0" aria-label="Replay tick" style="flex:1"> <span id="replay-label">Loading ticks</span>';
+document.body.insertBefore(bar,document.getElementById('app'));
+fetch('/api/replay').then(function(response){if(!response.ok)throw new Error('replay');return response.json()}).then(function(body){
+var ticks=Array.isArray(body.ticks)?body.ticks:[];
+var input=document.getElementById('replay-at');
+var label=document.getElementById('replay-label');
+if(!ticks.length){label.textContent='No journal ticks';return}
+input.max=String(ticks.length-1);
+input.value=String(ticks.length-1);
+function load(){
+var at=ticks[Number(input.value)]||ticks[ticks.length-1];
+label.textContent=at;
+fetch('/api/replay?at='+encodeURIComponent(at)).then(function(response){if(!response.ok)throw new Error('replay');return response.json()}).then(applyDesk).catch(function(){S.feed=false;render()});
+}
+input.addEventListener('input',load);
+load();
+}).catch(function(){var label=document.getElementById('replay-label');if(label)label.textContent='Replay unavailable';S.feed=false;render()});
+}
+document.addEventListener('input',function(e){
+var el=e.target;
+if(!el||(el.id!=='f-agent'&&el.id!=='f-reason'&&el.id!=='f-mint'))return;
+filters[el.id==='f-agent'?'agent':el.id==='f-reason'?'reason':'mint']=el.value;
+var start=el.selectionStart,end=el.selectionEnd,id=el.id;
+render();
+var next=document.getElementById(id);
+if(next){next.focus();if(start!=null)next.setSelectionRange(start,end)}
+});
 document.addEventListener('click',function(e){
 var b=e.target.closest('button');if(!b||b.disabled)return;var a=b.dataset.a,d=b.dataset.d;
 if(SAMPLE){

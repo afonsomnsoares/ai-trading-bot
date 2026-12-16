@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { withAiAdjustment } from './ai/score.js';
 import { analyze } from './agents/analyst.js';
+import { challenge } from './agents/challenger.js';
+import { planExit } from './agents/exitPlanner.js';
 import { applyFilters, socialMode } from './agents/filter.js';
 import { record } from './agents/logger.js';
 import type { NarrationBrief } from './agents/narrator.js';
-import { decideEntry, decideExits, flattenPositions } from './agents/risk.js';
+import { decideEntry, decideExits, effectiveDailyLossLimit, flattenPositions } from './agents/risk.js';
+import { groupByTheme } from './agents/theme.js';
 import { scout } from './agents/scout.js';
 import type { AppConfig } from './config.js';
 import type { ControlPlane } from './control.js';
@@ -17,8 +20,10 @@ import { saveDevBook } from './sources/devWallet.js';
 import type { Enricher, MemoryHolderBook } from './sources/enrich.js';
 import { saveHolderBook } from './sources/enrich.js';
 import type { MarketSource } from './sources/index.js';
+import { detectRotation, narrativeFromPosts, narrativeWatch } from './sources/narrative.js';
+import { saveClusterBook } from './sources/ownership.js';
 import { socialScoreFromPosts, type SocialPost } from './sources/xSearch.js';
-import type { AnalystView, ExecutionResult, PortfolioState, RiskDecision, TickSummary, TokenCandidate } from './types.js';
+import type { AnalystView, ExecutionResult, PortfolioState, RiskDecision, SecuritySnapshot, TickSummary, TokenCandidate } from './types.js';
 import { errorMessage, round } from './util.js';
 
 export interface Runtime {
@@ -40,8 +45,10 @@ export interface Runtime {
   adjustScore?: (view: AnalystView) => Promise<{ adjustment: number; reason: string } | null>;
   /** Latest raw token balance for a dev wallet. A miss does not sell. */
   readDevBalance?: (wallet: string, mint: string) => Promise<string | undefined>;
-  /** Recent public posts for a mint. A miss leaves the social score unknown. */
-  searchX?: (mint: string) => Promise<readonly SocialPost[]>;
+  /** Recent public posts for a mint, ticker, and name. A miss leaves the social score unknown. */
+  searchX?: (query: { mint: string; symbol?: string; name?: string }) => Promise<readonly SocialPost[]>;
+  /** Themes seen on the previous tick. Used only to notice a rotation. */
+  lastThemes?: string[];
   /** Settles live signatures that were broadcast and not yet written into the book. */
   reconcile?: () => Promise<ExecutionResult[]>;
   /** Skips a source after repeated failures. Optional so tests can omit it. */
@@ -60,6 +67,12 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
   if (rt.reconcile) {
     for (const result of await rt.reconcile()) {
       await record(rt.journal, runId, now, 'execution', result);
+      if (
+        result.balanceDeviationPct !== undefined &&
+        result.balanceDeviationPct >= rt.config.execution.balanceDeviationAlertPct
+      ) {
+        notes.push(`balance deviation ${result.balanceDeviationPct}% on ${result.mint}`);
+      }
       countResult(summary, result.status);
     }
   }
@@ -109,7 +122,7 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
   const equity = markEquitySol(rt.portfolio, marks, sol.usd);
   if (equity === undefined) notes.push('equity unknown because a position has no mark; new entries blocked');
   else rollDay(rt.portfolio, equity, now);
-  if (equity !== undefined && dailyPnlSol(rt.portfolio, equity) <= -rt.config.risk.dailyLossLimitSol) {
+  if (equity !== undefined && dailyPnlSol(rt.portfolio, equity) <= -effectiveDailyLossLimit(rt.config)) {
     notes.push('daily loss limit is breached; new entries stay blocked');
     if (rt.config.risk.pauseEntriesOnDailyLoss && !rt.control.isPaused()) {
       rt.control.pause('daily loss limit');
@@ -118,6 +131,14 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
 
   if (!rt.control.exitsBlocked(rt.config.risk.onKill)) {
     const devBalances = await readOpenDevBalances(rt);
+    if (rt.config.risk.exitPlanner) {
+      for (const position of rt.portfolio.positions) {
+        const price = marks.get(position.mint);
+        if (price === undefined) continue;
+        const plan = planExit(position, price, rt.config);
+        if (plan) await record(rt.journal, runId, now, 'exit-plan', plan);
+      }
+    }
     const exits = decideExits({
       portfolio: rt.portfolio,
       marks,
@@ -166,6 +187,7 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
     }
   }
 
+  const themes: Array<{ mint: string; symbol: string; theme: string }> = [];
   for (const candidate of discovered.discovered) {
     if (rt.control.shouldStopLoop()) {
       summary.stopped = true;
@@ -178,6 +200,7 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
         spendableSol: spendable,
         entriesBlocked,
         blockReason,
+        themes,
       });
       if (outcome === 'killed') summary.killed += 1;
       if (outcome !== 'killed') summary.scored += 1;
@@ -195,6 +218,15 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
     }
   }
 
+  const watch = narrativeWatch(themes);
+  if (watch) await record(rt.journal, runId, now, 'narrative', watch);
+  for (const group of groupByTheme(themes.map((hit) => ({ mint: hit.mint, symbol: hit.symbol, text: hit.theme })))) {
+    await record(rt.journal, runId, now, 'theme', group);
+  }
+  const rotation = detectRotation(rt.lastThemes ?? [], [...new Set(themes.map((hit) => hit.theme))]);
+  if (rotation) await record(rt.journal, runId, now, 'theme', rotation);
+  rt.lastThemes = [...new Set(themes.map((hit) => hit.theme))];
+
   summary.paused = rt.control.isPaused();
   summary.notes = notes;
   await rememberMarks(rt, runId, now, marks, sol.usd);
@@ -203,10 +235,18 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
   return summary;
 }
 
-async function fillSocial(rt: Runtime, mint: string, snap: { socialScore?: number }): Promise<void> {
+async function fillSocial(rt: Runtime, candidate: TokenCandidate, snap: SecuritySnapshot): Promise<void> {
   if (socialMode(rt.config.filters) !== 'score' || snap.socialScore !== undefined || !rt.searchX) return;
   try {
-    const posts = await rt.searchX(mint);
+    const posts = await rt.searchX({ mint: candidate.mint, symbol: candidate.symbol, name: candidate.name });
+    const narrative = narrativeFromPosts(posts);
+    if (narrative) {
+      snap.socialScore = narrative.score;
+      snap.narrativeLabel = narrative.label;
+      snap.socialBreakdown = narrative.note;
+      if (narrative.theme) snap.theme = narrative.theme;
+      return;
+    }
     const scored = socialScoreFromPosts(posts);
     if (scored !== undefined) snap.socialScore = scored;
   } catch {
@@ -235,6 +275,7 @@ interface CandidateContext {
   spendableSol: number | undefined;
   entriesBlocked: boolean;
   blockReason: string | undefined;
+  themes?: Array<{ mint: string; symbol: string; theme: string }>;
 }
 
 export async function processCandidate(
@@ -259,7 +300,8 @@ export async function processCandidate(
     return 'killed';
   }
 
-  await fillSocial(rt, candidate.mint, snap);
+  await fillSocial(rt, candidate, snap);
+  if (snap.theme) ctx.themes?.push({ mint: candidate.mint, symbol: candidate.symbol, theme: snap.theme });
 
   let view = analyze(
     candidate,
@@ -269,6 +311,7 @@ export async function processCandidate(
     rt.config.risk.smartMoneyWallets,
     now,
     socialMode(rt.config.filters),
+    rt.config.filters.socialWeight,
   );
   if (rt.adjustScore) {
     try {
@@ -281,6 +324,44 @@ export async function processCandidate(
     }
   }
   await record(rt.journal, runId, now, 'analyst', view);
+  const challenged = challenge(view, snap, {
+    minLiquidityUsd: rt.config.filters.minLiquidityUsd,
+    maxTop10HolderPct: rt.config.filters.maxTop10HolderPct,
+  });
+  await record(rt.journal, runId, now, 'challenger', challenged);
+  if (challenged.action !== 'clear') {
+    await record(rt.journal, runId, now, 'debate', {
+      mint: candidate.mint,
+      symbol: candidate.symbol,
+      analystScore: challenged.analystScore,
+      challengerScore: challenged.score,
+      action: challenged.action,
+      reasons: challenged.reasons,
+    });
+  }
+  if (challenged.action === 'kill') return 'killed';
+  if (challenged.action === 'reduce') {
+    view = {
+      ...view,
+      score: challenged.score,
+      factors: [
+        ...view.factors,
+        { name: 'challenger', raw: 0, weight: 0, note: challenged.reasons.join('. ') },
+      ],
+    };
+  }
+  if (
+    rt.config.alerts.bundleWatch &&
+    snap.clusterScore !== undefined &&
+    snap.clusterScore >= 40 &&
+    snap.clusterScore < rt.config.filters.bundleStrictScore
+  ) {
+    await record(rt.journal, runId, now, 'bundle-watch', {
+      mint: candidate.mint,
+      score: snap.clusterScore,
+      note: snap.clusterEvidence ?? 'bundle score is up and still under the kill',
+    });
+  }
   const decision = decideEntry({
     view,
     snap,
@@ -293,6 +374,17 @@ export async function processCandidate(
     entriesBlocked: ctx.entriesBlocked,
     blockReason: ctx.blockReason,
   });
+  if (rt.config.filters.profile === 'research') {
+    await record(rt.journal, runId, now, 'risk', decision);
+    await record(rt.journal, runId, now, 'execution', {
+      agent: 'executor',
+      decisionId: decision.decisionId,
+      mint: decision.mint,
+      status: 'rejected',
+      reason: 'research profile observes only; nothing was filled',
+    });
+    return decision.approved ? 'scored' : 'rejected';
+  }
   const status = await finishDecision(
     rt,
     runId,
@@ -347,6 +439,17 @@ async function finishDecision(
   }
   const result = await rt.executor.execute(decision, exec);
   await record(rt.journal, runId, now, 'execution', result);
+  if (rt.config.execution.shadow && !rt.modeLiveIntent && result.fill) {
+    await record(rt.journal, runId, now, 'shadow', {
+      mint: decision.mint,
+      symbol: decision.symbol,
+      paperSol: result.fill.sol,
+      paperPriceUsd: result.fill.execPriceUsd,
+      approvedSizeSol: decision.order.sizeSol,
+      referencePriceUsd: decision.order.referencePriceUsd,
+      note: 'Shadow compares the paper fill with the approved order. Nothing was broadcast.',
+    });
+  }
   if (exec.purpose === 'entry') {
     const comment = await rt.narrate(brief);
     if (comment) await record(rt.journal, runId, now, 'narration', { decisionId: decision.decisionId, comment });
@@ -379,6 +482,7 @@ async function persist(rt: Runtime): Promise<void> {
   await savePortfolio(rt.config.paths.portfolio, rt.portfolio);
   await saveHolderBook(rt.config.paths.holderHistory, rt.holders);
   if (rt.enricher.devBook) await saveDevBook(rt.config.paths.devBalances, rt.enricher.devBook);
+  if (rt.enricher.clusters) await saveClusterBook(rt.config.paths.clusterCache, rt.enricher.clusters);
 }
 
 async function handleKill(rt: Runtime, summary: TickSummary, notes: string[]): Promise<void> {

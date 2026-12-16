@@ -12,6 +12,8 @@ export interface ActivityItem {
   kind: ActivityKind;
   title: string;
   detail: string;
+  mint?: string;
+  agent?: string;
 }
 
 export interface AgentCard {
@@ -60,6 +62,8 @@ export interface SourceHealth {
   ok: boolean;
   detail: string;
   latencyMs?: number;
+  /** Failures of this source over the last few scout lines, 0 to 1. */
+  errorRate?: number;
   /** True when this source has been failing for at least the degraded window. */
   degraded?: boolean;
 }
@@ -90,9 +94,21 @@ export interface DeskSnapshot {
   killSummary: KillCount[];
   sourceHealth: SourceHealth[];
   pending: PendingRow[];
-  profile: 'conservative' | 'balanced' | 'early';
+  profile: 'conservative' | 'balanced' | 'early' | 'research';
   onKill: 'freeze' | 'stops' | 'flatten';
+  debate: DebateLine[];
+  annotations: DeskAnnotation[];
   updatedAt: string;
+}
+
+export interface DebateLine {
+  agent: string;
+  text: string;
+}
+
+export interface DeskAnnotation {
+  at: string;
+  label: string;
 }
 
 interface JournalLine {
@@ -118,7 +134,7 @@ export function buildDeskSnapshot(input: {
   portfolio: PortfolioState | null;
   journal: string;
   now: number;
-  profile?: 'conservative' | 'balanced' | 'early';
+  profile?: 'conservative' | 'balanced' | 'early' | 'research';
   onKill?: 'freeze' | 'stops' | 'flatten';
   sourceDegradedMs?: number;
 }): DeskSnapshot {
@@ -153,8 +169,33 @@ export function buildDeskSnapshot(input: {
     pending: pendingRows(input.portfolio, symbols),
     profile: input.profile ?? 'conservative',
     onKill: input.onKill ?? 'freeze',
+    debate: debateLines(lines),
+    annotations: chartAnnotations(lines, input.now),
     updatedAt: new Date(input.now).toISOString(),
   };
+}
+
+/** Desk as of one journal timestamp. Positions are rebuilt from fills up to that time. */
+export function buildReplaySnapshot(input: {
+  mode: DeskMode;
+  journal: string;
+  at: string;
+  now: number;
+  startingSol?: number;
+  profile?: DeskSnapshot['profile'];
+  onKill?: DeskSnapshot['onKill'];
+}): DeskSnapshot {
+  const lines = parseJournal(input.journal).filter((line) => String(line.at ?? '') <= input.at);
+  const journal = lines.map((line) => JSON.stringify(line)).join('\n');
+  return buildDeskSnapshot({
+    mode: input.mode,
+    control: 'paused',
+    portfolio: portfolioFromFills(lines, input.startingSol ?? 10, Date.parse(input.at) || input.now),
+    journal,
+    now: Date.parse(input.at) || input.now,
+    profile: input.profile,
+    onKill: input.onKill,
+  });
 }
 
 function dedupeEvents(events: ActivityItem[]): ActivityItem[] {
@@ -202,6 +243,11 @@ function toActivity(line: JournalLine, index: number, symbols: Map<string, strin
   const mint = text(payload.mint);
   const symbol = text(payload.symbol) ?? (mint ? symbols.get(mint) : undefined) ?? 'Unknown';
   const id = `${at}:${line.type}:${mint ?? index}`;
+  const tagged = (item: ActivityItem): ActivityItem => ({
+    ...item,
+    ...(mint ? { mint } : {}),
+    agent: line.type,
+  });
 
   if (line.type === 'filter') {
     const decision = text(payload.decision);
@@ -211,9 +257,9 @@ function toActivity(line: JournalLine, index: number, symbols: Map<string, strin
         .map((failure) => text(record(failure)?.reason))
         .filter((reason): reason is string => reason !== undefined)
         .slice(0, 3);
-      return { id, at, kind: 'filtered', title: symbol, detail: reasons.join(' · ') || 'Killed by a hard rule' };
+      return tagged({ id, at, kind: 'filtered', title: symbol, detail: reasons.join(' · ') || 'Killed by a hard rule' });
     }
-    return { id, at, kind: 'scored', title: symbol, detail: 'Passed the hard filter' };
+    return tagged({ id, at, kind: 'scored', title: symbol, detail: 'Passed the hard filter' });
   }
 
   if (line.type === 'analyst') {
@@ -226,7 +272,7 @@ function toActivity(line: JournalLine, index: number, symbols: Map<string, strin
       const signed = `${adjustment >= 0 ? '+' : ''}${adjustment}`;
       detail = `Score ${score.toFixed(1)} (base ${base.toFixed(1)}, AI ${signed})${reason ? `. ${reason}` : ''}`;
     }
-    return { id, at, kind: 'scored', title: symbol, detail };
+    return tagged({ id, at, kind: 'scored', title: symbol, detail });
   }
 
   if (line.type === 'risk') {
@@ -234,10 +280,10 @@ function toActivity(line: JournalLine, index: number, symbols: Map<string, strin
       const order = record(payload.order);
       const side = text(order?.side) ?? 'buy';
       const size = typeof order?.sizeSol === 'number' ? `${order.sizeSol} SOL` : 'a sized order';
-      return { id, at, kind: 'scored', title: symbol, detail: `Risk approved ${side} ${size}` };
+      return tagged({ id, at, kind: 'scored', title: symbol, detail: `Risk approved ${side} ${size}` });
     }
     const reasons = Array.isArray(payload.reasons) ? payload.reasons : [];
-    return { id, at, kind: 'skipped', title: symbol, detail: text(reasons[0]) ?? 'Risk refused the order' };
+    return tagged({ id, at, kind: 'skipped', title: symbol, detail: text(reasons[0]) ?? 'Risk refused the order' });
   }
 
   if (line.type === 'execution') {
@@ -245,27 +291,27 @@ function toActivity(line: JournalLine, index: number, symbols: Map<string, strin
     const fill = record(payload.fill);
     const side = text(fill?.side) ?? 'order';
     if (status === 'filled') {
-      return { id, at, kind: 'traded', title: symbol, detail: `Paper ${side} filled. ${text(payload.reason) ?? ''}`.trim() };
+      return tagged({ id, at, kind: 'traded', title: symbol, detail: `Paper ${side} filled. ${text(payload.reason) ?? ''}`.trim() });
     }
     if (status === 'prepared') {
-      return { id, at, kind: 'skipped', title: symbol, detail: 'Unsigned transaction prepared. Nothing was broadcast.' };
+      return tagged({ id, at, kind: 'skipped', title: symbol, detail: 'Unsigned transaction prepared. Nothing was broadcast.' });
     }
     if (status === 'confirming') {
-      return { id, at, kind: 'skipped', title: symbol, detail: 'Broadcast. Waiting for confirmation before the book changes.' };
+      return tagged({ id, at, kind: 'skipped', title: symbol, detail: 'Broadcast. Waiting for confirmation before the book changes.' });
     }
-    return { id, at, kind: 'skipped', title: symbol, detail: text(payload.reason) ?? `Execution ${status}` };
+    return tagged({ id, at, kind: 'skipped', title: symbol, detail: text(payload.reason) ?? `Execution ${status}` });
   }
 
   if (line.type === 'scout') {
     const count = typeof payload.count === 'number' ? payload.count : 0;
     const errors = Array.isArray(payload.errors) ? payload.errors.length : 0;
-    return {
+    return tagged({
       id,
       at,
       kind: 'skipped',
       title: 'Scout',
       detail: errors > 0 ? `Listed ${count} mints. ${errors} source${errors === 1 ? '' : 's'} failed.` : `Listed ${count} mints.`,
-    };
+    });
   }
 
   return null;
@@ -476,11 +522,14 @@ function sourceHealth(lines: JournalLine[], now: number, degradedMs: number): So
       const item = record(timing);
       const source = text(item?.source) ?? 'source';
       const latencyMs = typeof item?.ms === 'number' ? item.ms : undefined;
+      const errorRate = errorRateFor(scouts, source);
+      const rateNote = errorRate === undefined ? '' : ` Error rate ${Math.round(errorRate * 100)}% over recent scouts.`;
       rows.push({
         source,
         ok: item?.ok !== false,
-        detail: latencyMs !== undefined ? `${latencyMs}ms.` : 'No timing recorded.',
+        detail: `${latencyMs !== undefined ? `${latencyMs}ms.` : 'No timing recorded.'}${rateNote}`,
         ...(latencyMs !== undefined ? { latencyMs } : {}),
+        ...(errorRate !== undefined ? { errorRate } : {}),
       });
     }
     return rows;
@@ -495,15 +544,112 @@ function sourceHealth(lines: JournalLine[], now: number, degradedMs: number): So
     const elapsed = since ? now - Date.parse(since) : 0;
     const degraded = Number.isFinite(elapsed) && elapsed >= degradedMs;
     const degradedNote = degraded ? ` Degraded for ${Math.max(1, Math.round(elapsed / 60_000))} min.` : '';
+    const errorRate = errorRateFor(scouts, source);
+    const rateNote = errorRate === undefined ? '' : ` Error rate ${Math.round(errorRate * 100)}%.`;
     rows.push({
       source,
       ok: false,
-      detail: `${text(item?.message) ?? 'source failed'}.${ms}${degradedNote}`.replace('..', '.'),
+      detail: `${text(item?.message) ?? 'source failed'}.${ms}${degradedNote}${rateNote}`.replace('..', '.'),
       ...(latencyMs !== undefined ? { latencyMs } : {}),
+      ...(errorRate !== undefined ? { errorRate } : {}),
       ...(degraded ? { degraded: true } : {}),
     });
   }
   return rows;
+}
+
+function errorRateFor(scouts: JournalLine[], source: string): number | undefined {
+  const recent = scouts.slice(-5);
+  let seen = 0;
+  let failed = 0;
+  for (const line of recent) {
+    const timings = Array.isArray(line.payload?.timings) ? line.payload.timings : [];
+    const errors = Array.isArray(line.payload?.errors) ? line.payload.errors : [];
+    const timed = timings.some((row) => text(record(row)?.source) === source);
+    const broken = errors.some((row) => text(record(row)?.source) === source);
+    if (!timed && !broken) continue;
+    seen += 1;
+    if (broken) failed += 1;
+  }
+  if (seen === 0) return undefined;
+  return failed / seen;
+}
+
+function debateLines(lines: JournalLine[]): DebateLine[] {
+  const rows: DebateLine[] = [];
+  for (const line of lines) {
+    if (!line.type || !['debate', 'challenger', 'exit-plan', 'theme', 'narrative', 'shadow'].includes(line.type)) continue;
+    rows.push({ agent: line.type, text: debateText(line) });
+  }
+  return rows.slice(-8);
+}
+
+function debateText(line: JournalLine): string {
+  const payload = line.payload;
+  if (typeof payload?.note === 'string') return payload.note;
+  if (typeof payload?.reason === 'string') return payload.reason;
+  if (Array.isArray(payload?.reasons)) return payload.reasons.map((item) => String(item)).join('. ');
+  if (payload?.action) return `${String(payload.action)} ${payload.analystScore ?? ''} -> ${payload.challengerScore ?? ''}`.trim();
+  return line.type ?? 'note';
+}
+
+function chartAnnotations(lines: JournalLine[], now: number): DeskAnnotation[] {
+  const rows: DeskAnnotation[] = [];
+  const cutoff = now - 86_400_000;
+  for (const line of lines) {
+    const atMs = Date.parse(line.at ?? '');
+    if (!Number.isFinite(atMs) || atMs < cutoff || !line.at) continue;
+    if (line.type === 'filter' && line.payload?.decision === 'kill') rows.push({ at: line.at, label: 'kill' });
+    const reasons = line.type === 'risk' && Array.isArray(line.payload?.reasons) ? line.payload.reasons.join(' ') : '';
+    if (reasons.includes('daily PnL')) rows.push({ at: line.at, label: 'daily loss' });
+    const errors = line.type === 'health' ? line.payload?.sourceErrors : undefined;
+    if (Array.isArray(errors) && errors.length > 0) rows.push({ at: line.at, label: 'source degraded' });
+  }
+  return rows.slice(-12);
+}
+
+function portfolioFromFills(lines: JournalLine[], starting: number, now: number): PortfolioState {
+  const book: PortfolioState = {
+    cashSol: starting,
+    realizedPnlSol: 0,
+    dayKey: '',
+    dayStartEquitySol: starting,
+    positions: [],
+    usedDecisionIds: [],
+    pendingMints: [],
+    pendingConfirmations: [],
+  };
+  for (const line of lines) {
+    if (line.type !== 'execution' || line.payload?.status !== 'filled') continue;
+    const fill = record(line.payload?.fill);
+    const side = text(fill?.side);
+    const mint = text(line.payload?.mint);
+    if (!mint || (side !== 'buy' && side !== 'sell')) continue;
+    const sol = typeof fill?.sol === 'number' ? fill.sol : 0;
+    const price = typeof fill?.execPriceUsd === 'number' ? fill.execPriceUsd : 0;
+    if (side === 'buy') {
+      book.cashSol -= sol;
+      book.positions.push({
+        mint,
+        symbol: text(line.payload?.symbol) ?? shortMint(mint),
+        decimals: 6,
+        tokenRaw: '1',
+        tokenUi: 1,
+        entryPriceUsd: price,
+        entrySol: sol,
+        openedAt: Date.parse(line.at ?? '') || now,
+        highWaterPriceUsd: price,
+        stopLossPct: 15,
+        trailingStopPct: 12,
+        priceMisses: 0,
+      });
+    } else {
+      const index = book.positions.findIndex((position) => position.mint === mint);
+      if (index >= 0) book.positions.splice(index, 1);
+      book.cashSol += sol;
+    }
+  }
+  return book;
 }
 
 function failingSince(scouts: JournalLine[], source: string): string | undefined {

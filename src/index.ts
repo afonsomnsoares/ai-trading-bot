@@ -19,7 +19,8 @@ import { loadDevBook } from './sources/devWallet.js';
 import { loadHolderBook, OnChainEnricher } from './sources/enrich.js';
 import { buildSources } from './sources/index.js';
 import { PumpStreamSource } from './sources/pumpStream.js';
-import { searchRecentPosts } from './sources/xSearch.js';
+import { searchMintNarrative } from './sources/xSearch.js';
+import { loadClusterBook } from './sources/ownership.js';
 import { PriceBook } from './sources/prices.js';
 import { RpcPool } from './sources/rpcPool.js';
 import { looksLikeAddress, sleep } from './util.js';
@@ -63,14 +64,16 @@ async function main(): Promise<void> {
     timeoutMs: config.network.timeoutMs,
     mintTtlMs: config.network.mintCacheMs,
     lpTtlMs: config.network.lpCacheMs,
+    unknownTtlMs: config.network.unknownCacheMs,
   });
   config.risk.smartMoneyWallets = await loadWatchlist(config);
   const portfolio = await loadPortfolio(config.paths.portfolio, config, Date.now());
   const holders = await loadHolderBook(config.paths.holderHistory);
   const devBook = await loadDevBook(config.paths.devBalances);
+  const clusters = await loadClusterBook(config.paths.clusterCache);
   const sourceBreaker = new SourceBreaker();
   const journal = new Journal(config.paths.journal, control);
-  const prices = new PriceBook(http, config.endpoints.dexscreener, config.endpoints.jupiterPrice);
+  const prices = new PriceBook(http, config.endpoints.dexscreener, config.endpoints.jupiterPrice, config.endpoints.geckoPrice);
   const pumpStream = config.sources.pumpStream
     ? new PumpStreamSource(config.endpoints.pumpStream, () => Date.now())
     : undefined;
@@ -117,7 +120,7 @@ async function main(): Promise<void> {
     journal,
     portfolio,
     sources: buildSources(config, http, () => Date.now(), pumpStream),
-    enricher: new OnChainEnricher(config, mode, http, rpc, holders, devBook),
+    enricher: new OnChainEnricher(config, mode, http, rpc, holders, devBook, clusters),
     executor,
     holders,
     sourceBreaker,
@@ -133,7 +136,9 @@ async function main(): Promise<void> {
     narrate: (brief) => narrate(brief, config, env.XAI_API_KEY),
     adjustScore: (view) => scorer.adjust(view),
     readDevBalance: (wallet, mint) => rpc.devTokenBalanceRaw(wallet, mint),
-    searchX: env.X_BEARER_TOKEN ? (mint) => searchRecentPosts(http, env.X_BEARER_TOKEN ?? '', mint) : undefined,
+    searchX: env.X_BEARER_TOKEN
+      ? (query) => searchMintNarrative(http, env.X_BEARER_TOKEN ?? '', query)
+      : undefined,
     reconcile:
       mode === 'live'
         ? () =>
@@ -240,6 +245,8 @@ async function reportHealth(
   const lines: string[] = [];
   if (summary.filled > 0) lines.push(`Filled ${summary.filled}.`);
   if (summary.notes.some((note) => note.includes('daily loss'))) lines.push('Daily loss limit is blocking new entries.');
+  const deviations = summary.notes.filter((note) => note.includes('balance deviation'));
+  if (deviations.length > 0) lines.push(deviations.join(' '));
   if (summary.stopped && runtime.control.isKilled()) lines.push('Kill switch is set. Positions were not closed.');
   if (!summary.stopped && runtime.control.isKilled() && runtime.config.risk.onKill === 'stops') {
     lines.push('Kill switch is set. New entries are blocked. Stops still run.');
@@ -291,6 +298,7 @@ function absolutize(config: ReturnType<typeof loadConfig>): ReturnType<typeof lo
       outbox: path.resolve(config.paths.outbox),
       holderHistory: path.resolve(config.paths.holderHistory),
       devBalances: path.resolve(config.paths.devBalances),
+      clusterCache: path.resolve(config.paths.clusterCache),
     },
   };
 }

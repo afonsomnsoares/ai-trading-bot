@@ -49,6 +49,10 @@ export interface TokenCandidate {
   socialNote?: string;
   /** 0–100 when a social source scored this mint. Absence is not a pass. */
   socialScore?: number;
+  /** organic, shill, mixed, or thin. Absence is not a pass. */
+  narrativeLabel?: 'organic' | 'shill' | 'mixed' | 'thin';
+  socialBreakdown?: string;
+  theme?: string;
   devHoldPct?: number;
   devWallet?: string;
   devBalanceRaw?: string;
@@ -94,6 +98,9 @@ export interface SecuritySnapshot {
   largestHolderPct: number | undefined;
   bundlePct: number | undefined;
   bundleEvidence: string | undefined;
+  /** 0–100 confidence that the early wallets are one actor. Undefined means the sample was not read. */
+  clusterScore?: number;
+  clusterEvidence?: string;
   lpBurnedOrLocked: boolean | undefined;
   lpEvidence: string | undefined;
   uniqueBuyers5m: number | undefined;
@@ -110,6 +117,9 @@ export interface SecuritySnapshot {
   bondingComplete?: boolean;
   socialNote?: string;
   socialScore?: number;
+  narrativeLabel?: 'organic' | 'shill' | 'mixed' | 'thin';
+  socialBreakdown?: string;
+  theme?: string;
   devHoldPct?: number;
   devWallet?: string;
   devBalanceRaw?: string;
@@ -217,6 +227,8 @@ export interface ExecutionResult {
   mint: string;
   status: ExecutionStatus;
   reason: string;
+  /** Absolute percent gap between the Jupiter quote and the wallet balance. Absent when the quote was kept. */
+  balanceDeviationPct?: number;
   fill?: PaperFill;
   /** Gitignored path of an unsigned transaction, when one was built. */
   outboxPath?: string;
@@ -284,6 +296,8 @@ export interface PortfolioState {
   pendingMints: string[];
   /** Broadcasts waiting for a confirmed status before the book changes. */
   pendingConfirmations: PendingConfirmation[];
+  /** Confirmed live buys on dayKey. Paper fills do not increment it. */
+  liveEntriesToday?: number;
   /** Last SOL/USD price used to mark the book. Absent until a tick prices SOL. */
   lastSolPriceUsd?: number;
 }

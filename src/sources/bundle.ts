@@ -30,6 +30,12 @@ export interface FlowPoint {
   slot: number;
   /** Fee payer when a parsed transaction was available. Absent means the point is only a slot. */
   signer?: string;
+  /** Set when a shared payer is known and is not the signer. */
+  feePayer?: string;
+  /** Wallet that sent funds to the signer, when that transfer was read. */
+  fundedBy?: string;
+  /** The other side of a transfer between two sample wallets. */
+  counterparty?: string;
 }
 
 /** Nearby slots counted as one cluster. Five slots is about two seconds. */
@@ -40,7 +46,7 @@ const NEAR_SLOTS = 5;
  * These limits stay true after the small-wallet count: the sample is not proof of common ownership.
  */
 export const BUNDLE_LIMITS = [
-  'The figure is a share of at most 12 recent signatures, not a share of supply.',
+  'The figure is a share of at most 12 recent signatures, not a share of supply. A configured sample can read more, and it still cannot exceed 40.',
   'Only the first 60 minutes are read. Older coins are not re-clustered.',
   'A window is one slot, the next slot, or five adjacent slots. A wider bundle is invisible.',
   'Distinct wallets are fee payers in that sample. Wallets that did not trade there are not counted.',
