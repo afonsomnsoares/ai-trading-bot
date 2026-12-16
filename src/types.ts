@@ -101,6 +101,12 @@ export interface SecuritySnapshot {
   /** 0–100 confidence that the early wallets are one actor. Undefined means the sample was not read. */
   clusterScore?: number;
   clusterEvidence?: string;
+  /** Wallets in the linked group. Zero is a real reading. Absence means the sample was not read. */
+  clusterWalletCount?: number;
+  /** What linked those wallets. Absence means the sample was not read. */
+  clusterLink?: 'fee payer' | 'funding' | 'transfer' | 'timing' | 'none';
+  /** Distinct wallets in the sample the cluster was scored against. */
+  clusterSample?: number;
   lpBurnedOrLocked: boolean | undefined;
   lpEvidence: string | undefined;
   uniqueBuyers5m: number | undefined;

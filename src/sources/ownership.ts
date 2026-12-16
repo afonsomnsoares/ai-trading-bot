@@ -13,13 +13,61 @@ export interface WalletTrace {
   counterparty?: string;
 }
 
+/** What tied the wallets together. `none` means the sample did not link. */
+export type ClusterLink = 'fee payer' | 'funding' | 'transfer' | 'timing' | 'none';
+
 export interface OwnershipCluster {
   score: number;
   wallets: string[];
+  /**
+   * Wallets in the linked group. Zero when nothing linked.
+   * Absent only on a row scored before this field existed.
+   */
+  walletCount?: number;
+  /**
+   * How the group was linked.
+   * Absent only on a row scored before this field existed.
+   */
+  link?: ClusterLink;
   sample: number;
   sharePct: number;
   suspicious: boolean;
   reason: string;
+}
+
+export interface ClusterJournalPayload {
+  mint: string;
+  symbol: string;
+  score: number;
+  walletCount: number;
+  link: ClusterLink;
+  sample: number;
+  reason: string;
+}
+
+/** The cluster line a person can read without opening the scorer. */
+export function clusterJournalPayload(
+  mint: string,
+  symbol: string,
+  cluster: {
+    score: number;
+    walletCount?: number;
+    link?: ClusterLink;
+    sample?: number;
+    reason?: string;
+    wallets?: readonly string[];
+  },
+): ClusterJournalPayload {
+  const walletCount = cluster.walletCount ?? cluster.wallets?.length ?? 0;
+  return {
+    mint,
+    symbol,
+    score: cluster.score,
+    walletCount,
+    link: cluster.link ?? 'none',
+    sample: cluster.sample ?? walletCount,
+    reason: cluster.reason ?? '',
+  };
 }
 
 /** One signature list, one parsed batch, and two calls per funding lookup. */
@@ -100,19 +148,21 @@ export function scoreOwnershipCluster(
 
   const sharePct = roundPct((best.length / sample) * 100);
   const suspicious = best.length >= 8 && best.length <= 20 && score >= 60;
-  const link =
-    funder.count >= 4
-      ? `a common funding source`
-      : transfers >= 3
+  const link: ClusterLink =
+    funder.count >= 4 ? 'funding' : transfers >= 3 ? 'transfer' : payer.count >= 4 ? 'fee payer' : 'timing';
+  const linkedBy =
+    link === 'funding'
+      ? 'a common funding source'
+      : link === 'transfer'
         ? 'transfers between the wallets'
-        : payer.count >= 4
+        : link === 'fee payer'
           ? 'a shared fee payer'
           : 'timing only';
   const reason =
     score >= 40
-      ? `cluster score ${score}: ${best.length} wallets in a sample of ${sample} linked by ${link}. Not proof of common ownership.`
+      ? `cluster score ${score}: ${best.length} wallets in a sample of ${sample} linked by ${linkedBy}. Not proof of common ownership.`
       : `cluster score ${score}: no linked group large enough to treat as one actor.`;
-  return { score, wallets: best, sample, sharePct, suspicious, reason };
+  return { score, wallets: best, walletCount: best.length, link, sample, sharePct, suspicious, reason };
 }
 
 export function tracesFromFlow(flow: readonly FlowPoint[]): WalletTrace[] {
@@ -184,6 +234,8 @@ function quiet(sample: number): OwnershipCluster {
   return {
     score: 0,
     wallets: [],
+    walletCount: 0,
+    link: 'none',
     sample,
     sharePct: 0,
     suspicious: false,

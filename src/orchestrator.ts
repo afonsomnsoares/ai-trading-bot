@@ -20,8 +20,8 @@ import { saveDevBook } from './sources/devWallet.js';
 import type { Enricher, MemoryHolderBook } from './sources/enrich.js';
 import { saveHolderBook } from './sources/enrich.js';
 import type { MarketSource } from './sources/index.js';
-import { detectRotation, narrativeFromPosts, narrativeWatch } from './sources/narrative.js';
-import { saveClusterBook } from './sources/ownership.js';
+import { detectRotation, narrativeFromPosts, narrativeWatch, socialJournalPayload } from './sources/narrative.js';
+import { clusterJournalPayload, saveClusterBook } from './sources/ownership.js';
 import { socialScoreFromPosts, type SocialPost } from './sources/xSearch.js';
 import type { AnalystView, ExecutionResult, PortfolioState, RiskDecision, SecuritySnapshot, TickSummary, TokenCandidate } from './types.js';
 import { errorMessage, round } from './util.js';
@@ -235,23 +235,60 @@ export async function runTick(rt: Runtime): Promise<TickSummary> {
   return summary;
 }
 
-async function fillSocial(rt: Runtime, candidate: TokenCandidate, snap: SecuritySnapshot): Promise<void> {
+async function fillSocial(
+  rt: Runtime,
+  runId: string,
+  now: number,
+  candidate: TokenCandidate,
+  snap: SecuritySnapshot,
+): Promise<void> {
   if (socialMode(rt.config.filters) !== 'score' || snap.socialScore !== undefined || !rt.searchX) return;
+  let narrative: ReturnType<typeof narrativeFromPosts> = undefined;
   try {
     const posts = await rt.searchX({ mint: candidate.mint, symbol: candidate.symbol, name: candidate.name });
-    const narrative = narrativeFromPosts(posts);
+    narrative = narrativeFromPosts(posts);
     if (narrative) {
       snap.socialScore = narrative.score;
       snap.narrativeLabel = narrative.label;
       snap.socialBreakdown = narrative.note;
       if (narrative.theme) snap.theme = narrative.theme;
-      return;
+    } else {
+      const scored = socialScoreFromPosts(posts);
+      if (scored !== undefined) snap.socialScore = scored;
     }
-    const scored = socialScoreFromPosts(posts);
-    if (scored !== undefined) snap.socialScore = scored;
   } catch {
     // A failed search is unknown. It does not kill and it does not approve.
+    return;
   }
+  if (!narrative) return;
+  await record(rt.journal, runId, now, 'social', socialJournalPayload(candidate.mint, candidate.symbol, narrative));
+}
+
+/** Why the cluster scored this way. Writing the line does not change the score or waive a kill. */
+async function journalCluster(
+  rt: Runtime,
+  runId: string,
+  now: number,
+  candidate: TokenCandidate,
+  snap: SecuritySnapshot,
+): Promise<void> {
+  if (snap.clusterScore === undefined) return;
+  const remembered = rt.enricher.clusters?.get(candidate.mint, now, rt.config.filters.clusterCacheMs);
+  const cluster = remembered && remembered.score === snap.clusterScore ? remembered : undefined;
+  await record(
+    rt.journal,
+    runId,
+    now,
+    'cluster',
+    clusterJournalPayload(candidate.mint, candidate.symbol, {
+      score: snap.clusterScore,
+      walletCount: cluster?.walletCount ?? snap.clusterWalletCount,
+      link: cluster?.link ?? snap.clusterLink,
+      sample: cluster?.sample ?? snap.clusterSample,
+      reason: cluster?.reason ?? snap.clusterEvidence,
+      wallets: cluster?.wallets,
+    }),
+  );
 }
 
 async function readOpenDevBalances(rt: Runtime): Promise<Map<string, string>> {
@@ -287,6 +324,7 @@ export async function processCandidate(
   const now = rt.now();
   const previous = rt.holders.get(candidate.mint);
   const snap = await rt.enricher.enrich(candidate, now);
+  await journalCluster(rt, runId, now, candidate, snap);
   const verdict = applyFilters(candidate, snap, rt.config.filters);
   await record(rt.journal, runId, now, 'filter', verdict);
   if (verdict.decision === 'kill') {
@@ -300,7 +338,7 @@ export async function processCandidate(
     return 'killed';
   }
 
-  await fillSocial(rt, candidate, snap);
+  await fillSocial(rt, runId, now, candidate, snap);
   if (snap.theme) ctx.themes?.push({ mint: candidate.mint, symbol: candidate.symbol, theme: snap.theme });
 
   let view = analyze(

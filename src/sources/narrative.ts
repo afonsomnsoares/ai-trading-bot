@@ -9,8 +9,39 @@ export interface NarrativeReading {
     posts: number;
     newAccountShare: number | null;
     duplicateClusters: number;
+    /** Mean age of posts that reported one. Null when every age is missing. */
+    averageAccountAgeDays: number | null;
     engagement: number | null;
     startedBeforeLiquidity: boolean | null;
+  };
+}
+
+export interface SocialJournalPayload {
+  mint: string;
+  symbol: string;
+  label: NarrativeReading['label'];
+  score: number;
+  breakdown: {
+    posts: number;
+    newAccountShare: number | null;
+    duplicateClusters: number;
+    averageAccountAgeDays: number | null;
+  };
+}
+
+/** The social line for a reading that actually scored. Fewer than 3 posts never reach this. */
+export function socialJournalPayload(mint: string, symbol: string, reading: NarrativeReading): SocialJournalPayload {
+  return {
+    mint,
+    symbol,
+    label: reading.label,
+    score: reading.score,
+    breakdown: {
+      posts: reading.breakdown.posts,
+      newAccountShare: reading.breakdown.newAccountShare,
+      duplicateClusters: reading.breakdown.duplicateClusters,
+      averageAccountAgeDays: reading.breakdown.averageAccountAgeDays,
+    },
   };
 }
 
@@ -37,6 +68,7 @@ export function narrativeFromPosts(
   const sameText = duplicateClusters >= 1 && repeated >= Math.min(8, texts.length);
   const ages = usable.map((post) => post.accountAgeDays).filter((age): age is number => typeof age === 'number');
   const newAccountShare = ages.length === 0 ? null : ages.filter((age) => age < 14).length / ages.length;
+  const averageAccountAgeDays = averageAccountAge(ages);
   const engagement = engagementRatio(usable);
   const first = earliest(usable);
   const startedBeforeLiquidity =
@@ -61,6 +93,7 @@ export function narrativeFromPosts(
     `${usable.length} posts`,
     `duplicate clusters ${duplicateClusters}`,
     `new accounts ${newAccountShare === null ? 'unknown' : `${Math.round(newAccountShare * 100)}%`}`,
+    agePhrase(averageAccountAgeDays),
     `engagement ${engagement === null ? 'unknown' : engagement.toFixed(2)}`,
     theme ? `theme ${theme}` : '',
   ]
@@ -75,6 +108,7 @@ export function narrativeFromPosts(
       posts: usable.length,
       newAccountShare,
       duplicateClusters,
+      averageAccountAgeDays,
       engagement,
       startedBeforeLiquidity,
     },
@@ -130,6 +164,17 @@ export function detectRotation(
     to: arrived,
     note: `theme rotation: ${left} dropped out and ${arrived} showed up. This is not a buy.`,
   };
+}
+
+function averageAccountAge(ages: readonly number[]): number | null {
+  if (ages.length === 0) return null;
+  const total = ages.reduce((sum, age) => sum + age, 0);
+  return Math.round((total / ages.length) * 10) / 10;
+}
+
+function agePhrase(days: number | null): string {
+  if (days === null) return 'average account age unknown';
+  return `average account age ${days} ${days === 1 ? 'day' : 'days'}`;
 }
 
 function countDuplicateClusters(texts: string[]): number {

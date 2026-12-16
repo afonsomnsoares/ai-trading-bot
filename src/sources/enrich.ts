@@ -8,7 +8,7 @@ import { asRecord, looksLikeAddress, round, str } from '../util.js';
 import { applyFilters } from '../agents/filter.js';
 import { block0SniperPct } from './block0.js';
 import { correlatedBundle, earlySlotBundle, higherBundle, measuredBundle, type FlowPoint } from './bundle.js';
-import { ClusterMemory, scoreOwnershipCluster, tracesFromFlow, type OwnershipCluster } from './ownership.js';
+import { bundleRpcCost, ClusterMemory, scoreOwnershipCluster, tracesFromFlow, type OwnershipCluster } from './ownership.js';
 import { devHoldPct, devSoldPct, MemoryDevBook } from './devWallet.js';
 import { honeypotFromRoundTrip, honeypotRequired } from './honeypot.js';
 import { fetchDexScreenerToken } from './index.js';
@@ -126,6 +126,9 @@ export function mergeSnapshot(input: {
     theme: candidate.theme ?? hint?.theme,
     clusterScore: candidate.hint?.clusterScore,
     clusterEvidence: candidate.hint?.clusterEvidence,
+    clusterWalletCount: candidate.hint?.clusterWalletCount,
+    clusterLink: candidate.hint?.clusterLink,
+    clusterSample: candidate.hint?.clusterSample,
     devHoldPct: candidate.devHoldPct ?? hint?.devHoldPct,
     devWallet: candidate.devWallet ?? hint?.devWallet,
     devBalanceRaw: candidate.devBalanceRaw ?? hint?.devBalanceRaw,
@@ -180,6 +183,9 @@ export function applyOwnershipCluster(
   if (!cluster) return;
   snapshot.clusterScore = cluster.score;
   snapshot.clusterEvidence = cluster.reason;
+  snapshot.clusterWalletCount = cluster.walletCount ?? cluster.wallets.length;
+  snapshot.clusterLink = cluster.link;
+  snapshot.clusterSample = cluster.sample;
   if (cluster.suspicious && (snapshot.bundlePct === undefined || cluster.sharePct > snapshot.bundlePct)) {
     snapshot.bundlePct = round(cluster.sharePct, 2);
     snapshot.bundleEvidence = cluster.reason;
@@ -191,6 +197,15 @@ function higherCluster(cached: OwnershipCluster | undefined, computed: Ownership
   if (!cached) return computed;
   if (!computed) return cached;
   return cached.score > computed.score ? cached : computed;
+}
+
+/**
+ * A budget of 0 is unlimited, so the default paper path still clusters.
+ * A positive budget allows the next mint only when used + cost still fits.
+ */
+export function clusterReadAllowed(used: number, cost: number, budget: number): boolean {
+  if (budget <= 0) return true;
+  return used + cost <= budget;
 }
 
 function writeBundle(
@@ -210,6 +225,13 @@ function writeBundle(
 }
 
 export class OnChainEnricher implements Enricher {
+  /**
+   * Estimated clustering RPC calls already counted in this process.
+   * filters.clusterRpcBudget is a process cap. A restart clears this counter.
+   * There is no calendar-day reset. One session is the window.
+   */
+  private clusterRpcSpentThisProcess = 0;
+
   constructor(
     private readonly config: AppConfig,
     private readonly mode: 'paper' | 'live',
@@ -248,6 +270,17 @@ export class OnChainEnricher implements Enricher {
     let curve: { progressPct: number; complete: boolean; creator?: string } | undefined;
     let slots: number[] | undefined;
     let flow: FlowPoint[] | undefined;
+    let clusterThisMint = false;
+    const clusterCost = bundleRpcCost(
+      this.config.filters.bundleSampleSize,
+      this.config.filters.bundleParseSize,
+      this.config.filters.bundleFundingLookups,
+    );
+    const clusterAllowed = clusterReadAllowed(
+      this.clusterRpcSpentThisProcess,
+      clusterCost,
+      this.config.filters.clusterRpcBudget,
+    );
     if (this.rpc) {
       try {
         mint = await this.rpc.mintFacts(candidate.mint);
@@ -281,7 +314,8 @@ export class OnChainEnricher implements Enricher {
             sample: this.config.filters.bundleSampleSize,
             parse: this.config.filters.bundleParseSize,
           });
-          if (flow && this.config.filters.bundleFundingLookups > 0 && this.rpc.attachFunding) {
+          // Over budget: keep the slot sample for bundle percent, and skip the extra funding lookups.
+          if (flow && clusterAllowed && this.config.filters.bundleFundingLookups > 0 && this.rpc.attachFunding) {
             try {
               flow = await this.rpc.attachFunding(flow, this.config.filters.bundleFundingLookups);
             } catch {
@@ -289,6 +323,7 @@ export class OnChainEnricher implements Enricher {
             }
           }
           slots = flow.map((point) => point.slot);
+          clusterThisMint = clusterAllowed && flow.length > 0;
         } else {
           slots = await this.rpc.recentSlots(candidate.mint);
         }
@@ -311,8 +346,10 @@ export class OnChainEnricher implements Enricher {
       previousHolders: this.holders.get(candidate.mint),
     });
     applyClusterBundle(snapshot, flow && flow.length > 0 ? flow : (slots ?? []).map((slot) => ({ slot })), this.config.filters.bundleMode);
-    if (flow && flow.length > 0) {
+    // A skipped mint leaves clusterScore unset. That is not a kill unless bundleStrict is on.
+    if (clusterThisMint && flow && flow.length > 0) {
       applyOwnershipCluster(snapshot, flow, candidate.mint, now, this.clusters, this.config.filters.clusterCacheMs);
+      this.noteClusterRpcSpend(clusterCost);
     }
     if (slots !== undefined) {
       const sniperPct = block0SniperPct(slots);
@@ -327,6 +364,12 @@ export class OnChainEnricher implements Enricher {
     await this.maybeProbeHoneypot(candidate, snapshot);
     if (snapshot.holderCount !== undefined) this.holders.set(candidate.mint, snapshot.holderCount, now);
     return snapshot;
+  }
+
+  /** Counts a mint this process actually clustered. Unlimited mode does not keep a tally. A restart clears the field. */
+  private noteClusterRpcSpend(cost: number): void {
+    if (this.config.filters.clusterRpcBudget <= 0) return;
+    this.clusterRpcSpentThisProcess += cost;
   }
 
   /** Uses a balance already on the snapshot. Does not invent a wallet or call RPC. */

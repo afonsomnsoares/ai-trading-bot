@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { PriceBook, jupiterUsdPrice } from '../src/sources/prices.js';
+import { PriceBook, geckoTokenUsdPrice, jupiterUsdPrice } from '../src/sources/prices.js';
 import { WSOL_MINT } from '../src/types.js';
 
 describe('held-position prices', () => {
@@ -45,6 +45,25 @@ describe('held-position prices', () => {
     const price = await book.mark(MINT, 0, 1_000);
     assert.equal(price, 0.42);
     assert.equal(jupiterUsdPrice({ [MINT]: { usdPrice: '1.5' } }, MINT), 1.5);
+  });
+
+  it('uses the GeckoTerminal token price when the simple call fails', async () => {
+    const http = {
+      async getJson(url: string) {
+        if (url.includes('/networks/solana/tokens/')) {
+          return { data: { attributes: { price_usd: '0.42' } } };
+        }
+        throw new Error('miss');
+      },
+      async postJson() {
+        return {};
+      },
+    };
+    assert.equal(geckoTokenUsdPrice({ data: { attributes: { price_usd: '0.42' } } }), 0.42);
+    const book = new PriceBook(http, 'https://api.dexscreener.com', 'https://lite-api.jup.ag/price/v3', 'https://api.geckoterminal.com/api/v2');
+    assert.equal(await book.mark(MINT, 0, 1_000), 0.42);
+    const offline = new PriceBook(http, 'https://api.dexscreener.com', 'https://lite-api.jup.ag/price/v3');
+    assert.equal(await offline.mark(MINT, 0, 2_000), undefined);
   });
 });
 

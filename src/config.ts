@@ -137,6 +137,14 @@ export const configSchema = z
       /** How long a remembered cluster may raise a later read. */
       clusterCacheMs: z.number().int().min(0).max(86_400_000).default(21_600_000),
       /**
+       * Estimated RPC calls this process may spend on ownership clustering.
+       * Zero is unlimited, so a config that omits this field still clusters.
+       * The enricher counts bundleRpcCost for each mint it actually clusters.
+       * That counter is process memory. A restart clears it. There is no calendar-day reset.
+       * bundleStrict still fail-closes on an unknown score, so do not enable strict and a tight budget together unless that kill is intended.
+       */
+      clusterRpcBudget: z.number().int().min(0).default(0),
+      /**
        * Zero keeps the analyst's 6-point social nudge.
        * Above zero, a 0–100 social score is blended in by this weight and still cannot kill or approve.
        */
@@ -459,6 +467,9 @@ export function riskWarnings(config: AppConfig): string[] {
   if (config.filters.profile === 'research') notes.push('research profile journals decisions and does not paper-fill');
   if (config.execution.liveLimited.enabled) notes.push('live limited caps size, daily loss, and the number of live buys');
   if (config.filters.bundleStrict) notes.push('bundle strict mode can kill on cluster score even when bundle percent is under the cap');
+  if (config.filters.bundleStrict && config.filters.clusterRpcBudget > 0) {
+    notes.push('bundle strict still fail-closes on an unknown cluster score, and a cluster RPC budget leaves that score unknown once it is spent');
+  }
   if (config.risk.onKill === 'flatten') notes.push('kill switch sends a full sell for each marked position');
   if (config.risk.onKill === 'stops') notes.push('kill switch blocks new buys and still runs stops');
   if (config.execution.submitVia === 'jito') notes.push('live session-key sends go through Jito');
